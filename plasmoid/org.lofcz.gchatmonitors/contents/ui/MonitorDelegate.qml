@@ -93,6 +93,7 @@ Rectangle {
                     PC.ToolTip.text: "A small model screens messages first; the session wakes only when it seems needed. Skipped messages reach it later as background."; PC.ToolTip.visible: hovered
                 }
                 PC.ComboBox {
+                    Layout.preferredWidth: Kirigami.Units.gridUnit * 6
                     model: d.app.agents; currentIndex: Math.max(0, d.app.agents.indexOf(d.m.agent || "claude"))
                     onActivated: d.app.api("PATCH", "/monitors/" + encodeURIComponent(d.m.name), { agent: d.app.agents[currentIndex] }, () => d.app.refresh())
                     PC.ToolTip.text: "CLI that runs this monitor (switching starts a new session)"; PC.ToolTip.visible: hovered

@@ -83,7 +83,8 @@ PlasmoidItem {
             opening = ""
             if (s !== 200 || !j) return
             const cwd = j.cwd || defaultCwd
-            exec.run("konsole " + (cwd ? "--workdir " + q(cwd) + " " : "") + "-p tabtitle=" + q("gchat " + m.name) + " -e bash -lc " + q(j.cmd + "; exec bash"))
+            // own systemd scope: the session must survive a plasmashell restart (a plain child dies with it)
+            exec.run("systemd-run --user --scope --quiet konsole " + (cwd ? "--workdir " + q(cwd) + " " : "") + "-p tabtitle=" + q("gchat " + m.name) + " -e bash -lc " + q(j.cmd + "; exec bash"))
         })
     }
     function editFile(path) { exec.run("bash -c " + q("xdg-open \"$HOME" + path.slice(1) + "\"")) }
