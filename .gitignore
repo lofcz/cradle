@@ -9,3 +9,4 @@ node_modules/
 bun.lockb
 *.removed
 !meet/avatar/hyperframes.json
+.hyperframes/
