@@ -21,7 +21,7 @@
     { x: 16, y: -153, spread: 0.03, len: [58, 36, 29], r: [18.5, 17, 15.5], curl: 1 },
     { x: 49, y: -148, spread: 0.2, len: [52, 32, 27], r: [18, 16.5, 15], curl: 0.92 },
   ];
-  const THUMB = { x: 50, y: -60, len: [50, 40], r: [25, 20] };
+  const THUMB = { x: 30, y: -34, len: [58, 46, 36], r: [30, 23, 19, 15.5], ang: [0.95, 0.72, 0.5], rest: [0.6, 0.35, 0.2] }; // metacarpal, proximal, distal: in-plane angles when open / at rest
   const spring = (s, tg, k, z, dt) => { const n = Math.max(1, Math.ceil(dt * k / 0.4)), h = dt / n; for (let i = 0; i < n; i++) { s.v += (k * k * (tg - s.x) - 2 * z * k * s.v) * h; s.x += s.v * h; } };
 
   // a limb segment or phalanx: a tapered capsule from a to b; the outline is left open at a so it joins what it grows from
@@ -49,17 +49,18 @@
     capsule(g, S, ex, ey, wx, wy, 54, 41, SKIN, 4);
     // hand frame: origin at the wrist, -y along the forearm, turned by the wrist joint
     const fa = Math.atan2(wy - ey, wx - ex) + Math.PI / 2, wr = A.wr.x, open = cl(A.open.x, 0, 1.15), drum = A.drum || 0;
-    g.translate(wx, wy); g.rotate(fa * 0.4 + wr); // the wrist straightens the hand most of the way back to upright
+    g.translate(wx, wy); g.rotate(fa * 0.2 + wr); // the wrist straightens the hand most of the way back to upright
+    // thumb: a metacarpal inside the ball of the thumb and two phalanges, each joint turning a little further upright,
+    // swinging out from the palm as the hand opens. Drawn first: the palm's edge then reads as the crease it grows from.
+    { const o = cl(open, 0, 1), fl = [0.25 * (1 - o), 0.5 * (1 - o), 0.45 * (1 - o)]; let px = THUMB.x, py = THUMB.y, th = 0;
+      for (let i = 0; i < 3; i++) { th += fl[i]; const L = THUMB.len[i] * Math.cos(th), a2 = lerp(THUMB.rest[i], THUMB.ang[i], o) - A.lag * 0.5, qx = px + Math.sin(a2) * L, qy = py - Math.cos(a2) * L;
+        capsule(g, S, px, py, qx, qy, THUMB.r[i], THUMB.r[i + 1], SKIN, 3.5); px = qx; py = qy; } }
     const palm = S.path().m(-41, 6).q(-60, -48, -66, -116, 10).q(-68, -150, -48, -154, 6).l(50, -156, 6).q(70, -154, 71, -128, 6).q(70, -48, 41, 6, 10).pts;
     S.fill(g, palm, SKIN);
-    g.save(); S.trace(g, palm); g.clip(); S.fill(g, S.path().m(30, 10).q(44, -70, 34, -160, 8).l(80, -160).l(80, 10).pts, SKIN_SH); g.restore(); // flat shadow on the far side
+    g.save(); S.trace(g, palm); g.clip(); S.fill(g, S.path().m(46, 10).q(58, -70, 50, -160, 8).l(80, -160).l(80, 10).pts, SKIN_SH); g.restore(); // flat shadow on the far side
     S.ink(g, palm, 4, 5, { taper: 0, color: INK });
     S.ink(g, S.path().m(-40, -96).q(-4, -112, 38, -84, 10).pts, 1.5, 3.5, { color: INK }); S.ink(g, S.path().m(-30, -66).q(0, -84, 30, -40, 10).pts, 1.5, 3.5, { color: INK }); // palm creases
     S.ink(g, S.path().m(8, -8).q(40, -40, 40, -92, 10).pts, 1.5, 3.5, { color: INK }); // thenar line
-    // thumb: two phalanges, swinging out as the hand opens
-    { const ang = 0.5 + 0.55 * open - A.lag * 0.5, fl = [0.55 * (1 - open), 0.5 * (1 - open)]; let px = THUMB.x, py = THUMB.y, th = 0;
-      for (let i = 0; i < 2; i++) { th += fl[i]; const L = THUMB.len[i] * Math.cos(th), a2 = ang + 0.25 * i * (1 - open), qx = px + Math.sin(a2) * L, qy = py - Math.cos(a2) * L;
-        capsule(g, S, px, py, qx, qy, THUMB.r[i], i ? THUMB.r[1] * 0.9 : THUMB.r[1], SKIN, 3.5); px = qx; py = qy; } }
     // fingers: three phalanges each; flexion accumulates joint by joint and foreshortens the drawn length
     for (let f = 0; f < 4; f++) { const F = FINGERS[f], ang = F.spread * (0.3 + 0.7 * open) - A.lag * (1 + 0.15 * f);
       const tap = drum * Math.max(0, Math.sin(t * 9.5 - f * 0.85)) * 0.55, base = (1 - open) * F.curl;
@@ -88,7 +89,7 @@
       // the arm: joint targets from the level of impatience, followed by springs (slightly under-damped, so it settles like a limb)
       const up = on ? sm((p - 0.1) / 0.22) : 0, high = sm((p - 0.3) / 0.45), wave = sm((p - 0.5) / 0.35), wv = Math.sin(t * 6.4), arm = m.arm, dt = c.dt || 0;
       if (dt > 0) {
-        spring(arm.wx, 176 - 8 * high + 12 * wave * wv, 9, 0.75, dt);
+        spring(arm.wx, 162 - 22 * high + 10 * wave * wv, 9, 0.75, dt);
         spring(arm.wy, lerp(lerp(900, 690, up), 476, high * up) - 44 * go * (0.3 + 0.7 * high), 9, 0.72, dt);
         spring(arm.open, up * (0.12 + 0.78 * high) + 0.45 * go, 11, 0.8, dt);
         const wr0 = arm.wr.x; spring(arm.wr, 0.06 + 0.16 * wave * wv + 0.1 * go * m.side, 16, 0.7, dt);
@@ -105,15 +106,16 @@
     screen(g, w, c) {
       const S = c.style, m = c.mem, t = c.t, jab = m.jab || 0, p = m.p || 0, a = Math.min(1, w * 1.4);
       if (m.arm && m.arm.wy.x < 880) drawArm(g, S, c, m.arm, Math.min(1, w * 3), w);
-      // speech bubble: small and steady at first, bigger and shaking as patience runs out; the dots speed up
-      const k = (0.5 + 0.5 * sm(w)) * (0.7 + 0.3 * p) * (1 + 0.06 * p * p * Math.sin(t * 12.8) + 0.12 * jab), x = c.head.x + 272, y = c.head.y - 84 - 10 * jab;
-      g.globalAlpha = a; g.translate(x, y); g.rotate(0.07 * p * p * Math.sin(t * 12.8)); g.scale(k, k);
+      // speech bubble: steady. It grows a little as patience runs out and lifts with each attempt; the dots pulse in
+      // turn (size only), a little faster with time. No shaking, no colour changes.
+      const k = (0.5 + 0.5 * sm(w)) * (0.72 + 0.28 * p) * (1 + 0.06 * jab), x = c.head.x + 272, y = c.head.y - 84 - 8 * jab + 3 * Math.sin(t * 1.4);
+      g.globalAlpha = a; g.translate(x, y); g.scale(k, k);
       const bw = 82, bh = 48, r = 26, bp = S.path().m(-bw + r, -bh).l(bw - r, -bh, 4).q(bw, -bh, bw, -bh + r, 6).l(bw, bh - r, 2).q(bw, bh, bw - r, bh, 6)
         .l(-bw * 0.35, bh, 3).l(-bw * 0.95, bh + 42, 3).l(-bw * 0.62, bh, 3).l(-bw + r, bh, 2).q(-bw, bh, -bw, bh - r, 6).l(-bw, -bh + r, 2).q(-bw, -bh, -bw + r, -bh, 6).pts;
-      S.fill(g, bp, SHIRT); S.ink(g, bp, 4, 6, { closed: true, color: p > 0.6 ? S.pal.bright : S.pal.line });
-      const dph = t * lerp(0.8, 2.3, p);
-      for (let i = 0; i < 3; i++) { let ph = (dph - i * 0.2) % 1; if (ph < 0) ph += 1; const u = bump(ph, 0.15, 0.08, 0.3), rr = 10 + 5 * u;
-        S.fill(g, S.path().ell((i - 1) * 42, -9 * u, rr, rr, 20).pts, u > 0.4 ? S.pal.hot : S.pal.line); }
+      S.fill(g, bp, SHIRT); S.ink(g, bp, 4, 6, { closed: true, color: S.pal.line });
+      m.dph = (m.dph || 0) + (c.t - (m.dt0 == null ? c.t : m.dt0)) * lerp(0.7, 1.35, p); m.dt0 = c.t; // phase integrated, so the speed can change without a jump
+      for (let i = 0; i < 3; i++) { let ph = (m.dph - i * 0.22) % 1; if (ph < 0) ph += 1; const u = bump(ph, 0.2, 0.06, 0.34), rr = 10 + 4 * u;
+        S.fill(g, S.path().ell((i - 1) * 42, -5 * u, rr, rr, 20).pts, S.pal.bright); }
     },
   });
 })();
