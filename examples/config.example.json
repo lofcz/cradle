@@ -7,5 +7,23 @@
  "aiName": "Assistant 2.0",
  "aiNicknames": "2.0, bot, AI",
  "trigger": "\\b2\\.0\\b",
- "addressed": "\\b2\\.0\\b|\\bbot\\b|\\bai\\b|claude"
+ "addressed": "\\b2\\.0\\b|\\bbot\\b|\\bai\\b|claude",
+ "defaultAgent": "claude",
+ "triage": {
+  "agent": "claude",
+  "model": "haiku"
+ },
+ "agentArgs": {
+  "codex": [
+   "-s",
+   "danger-full-access"
+  ],
+  "cx": [
+   "-s",
+   "danger-full-access"
+  ],
+  "agy": [
+   "--dangerously-skip-permissions"
+  ]
+ }
 }

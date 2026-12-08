@@ -12,7 +12,7 @@ It listens on `127.0.0.1:47823` (`GCHAT_HUB_PORT`). The unit's `PATH` must conta
 
 HTTP API (used by the widget and for tests):
 - `GET /state`, `GET /spaces`
-- `GET /brief/<name>`, `GET /wait/<name>` (long-poll)
+- `GET /brief/<name>`, `GET /wait/<name>` (long-poll; claude monitors only), `GET /open/<name>` (`{cmd,cwd,agent}`; creates the session for push agents)
 - `POST /monitors` `{name,space,cwd,…}`, `PATCH /monitors/<name>`, `DELETE /monitors/<name>`
 - `PUT /rules/global`, `PUT /rules/<name>`
 - `POST /inject/<name>` `{text,sender}` fakes a message (test)
@@ -29,6 +29,8 @@ HTTP API (used by the widget and for tests):
 | `dm` | this monitor receives DMs to the app |
 | `paused` | messages are held; the session stays |
 | `triage` | `false` = every message wakes the session |
+| `agent` | `claude` / `codex` / `cx` / `agy` ([06-agents](06-agents.md)) |
+| `agentArgs` | extra CLI args for headless turns (push agents) |
 
 ## Triage (token saving)
 
@@ -45,7 +47,7 @@ Add "Chat monitors" to the panel. To place it, set the order in the panel config
 - see the last messages with their triage verdict;
 - open a monitor's session in Konsole.
 
-To start a session the widget runs `claude --resume <session>`, or `--session-id <uuid> -n gchat-<name>` for a new one, with the prompt:
+To start a session the widget asks the hub (`GET /open/<name>`, also `gchat-hub open <name>`) for the command for the monitor's CLI ([06-agents](06-agents.md)). For claude it runs `claude --resume <session>`, or `--session-id <uuid> -n gchat-<name>` for a new one, with the prompt:
 `You are the gchat monitor "<name>". Run gchat-hub brief <name> now and follow it; …`
 
 ## Starting a monitor without the widget

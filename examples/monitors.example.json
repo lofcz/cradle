@@ -3,6 +3,7 @@
   "name": "myproject",
   "space": "myproject",
   "cwd": "/home/you/src/myproject",
+  "agent": "claude",
   "pull": "projects/YOUR_PROJECT/subscriptions/gchat-events-myproject",
   "wsSub": "subscriptions/chat-spaces-XXXXXXXX"
  },
@@ -10,7 +11,18 @@
   "name": "support",
   "space": "spaces/AAAAxxxxxxx",
   "cwd": "/home/you/src/support",
-  "dm": true,
-  "triage": true
+  "agent": "codex",
+  "dm": true
+ },
+ {
+  "name": "research",
+  "space": "spaces/AAAAyyyyyyy",
+  "cwd": "/home/you/src/research",
+  "agent": "agy",
+  "agentArgs": [
+   "--dangerously-skip-permissions",
+   "--model",
+   "MODEL"
+  ]
  }
 ]

@@ -40,9 +40,10 @@ PlasmoidItem {
         return baseStatus(m) + extra
     }
     function baseStatus(m) {
-        if (m.status === "listening") return "listening" + (m.armedAt ? " · " + ago(m.armedAt) : "")
+        if (m.status === "listening") return (m.heldOpen ? "held while the agy window is open" : "listening") + (m.armedAt ? " · " + ago(m.armedAt) : "") + (m.queued && m.delivery === "push" ? " · " + m.queued + " waiting" : "")
         if (m.status === "working") return "working" + (m.queued ? " · " + m.queued + " waiting" : "")
         if (m.status === "paused") return "paused" + (m.queued ? " · " + m.queued + " held" : "")
+        if (m.status === "error") return "delivery failed, retrying · " + (m.error || "")
         return (m.sessionAlive ? "session open, not listening" : "no session") + (m.queued ? " · " + m.queued + " waiting" : "")
     }
 
@@ -72,17 +73,18 @@ PlasmoidItem {
         function run(cmd) { connectSource(cmd) }
     }
     function q(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'" }
-    function uuid() {
-        return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === "x" ? r : (r & 3 | 8)).toString(16) })
-    }
-    // Opens the monitor's Claude session in Konsole: resumes it if it has one, else starts a new one bound to the monitor.
+    readonly property var agents: ["claude", "codex", "cx", "agy"]
+    // Opens the monitor's session in Konsole. The hub builds the command for the monitor's CLI
+    // (claude/codex/cx/agy) and, for push agents without a session, creates one first.
+    property string opening: ""
     function openSession(m) {
-        const cwd = m.cwd || defaultCwd
-        const prompt = "You are the gchat monitor \"" + m.name + "\". Run gchat-hub brief " + m.name + " now and follow it; replace any older chat-watching setup you had (stop old wait-*.ts or gchat watch background tasks)."
-        let args
-        if (m.session) args = "--resume " + q(m.session)
-        else { const id = uuid(); api("PATCH", "/monitors/" + encodeURIComponent(m.name), { session: id }); args = "--session-id " + q(id) + " -n " + q("gchat-" + m.name) }
-        exec.run("konsole " + (cwd ? "--workdir " + q(cwd) + " " : "") + "-p tabtitle=" + q("gchat " + m.name) + " -e bash -lc " + q("claude " + args + " " + q(prompt) + "; exec bash"))
+        opening = m.name
+        api("GET", "/open/" + encodeURIComponent(m.name), undefined, (s, j) => {
+            opening = ""
+            if (s !== 200 || !j) return
+            const cwd = j.cwd || defaultCwd
+            exec.run("konsole " + (cwd ? "--workdir " + q(cwd) + " " : "") + "-p tabtitle=" + q("gchat " + m.name) + " -e bash -lc " + q(j.cmd + "; exec bash"))
+        })
     }
     function editFile(path) { exec.run("bash -c " + q("xdg-open \"$HOME" + path.slice(1) + "\"")) }
 
@@ -208,6 +210,7 @@ PlasmoidItem {
                     }
                     PC.TextField { id: nameField; property bool edited: false; Kirigami.FormData.label: "Name:"; placeholderText: "e.g. myproject"; onTextEdited: edited = true }
                     PC.TextField { id: cwdField; Kirigami.FormData.label: "Project dir:"; text: root.defaultCwd; Layout.fillWidth: true }
+                    PC.ComboBox { id: agentBox; Kirigami.FormData.label: "Agent:"; model: root.agents }
                     PC.CheckBox { id: dmBox; Kirigami.FormData.label: "App DMs:"; text: "Also receive direct messages to the app" }
                 }
                 PC.Label { Layout.leftMargin: Kirigami.Units.largeSpacing; text: "Instructions for this monitor:" }
@@ -226,7 +229,7 @@ PlasmoidItem {
                         onClicked: {
                             root.errorText = ""
                             const sp = root.spaces[spaceBox.currentIndex]
-                            const mon = { name: nameField.text, space: sp.name, cwd: cwdField.text, dm: dmBox.checked }
+                            const mon = { name: nameField.text, space: sp.name, cwd: cwdField.text, dm: dmBox.checked, agent: root.agents[agentBox.currentIndex] }
                             root.api("POST", "/monitors", mon, (s, j) => {
                                 if (s !== 200) return
                                 root.api("PUT", "/rules/" + encodeURIComponent(mon.name), newRules.text, () => {

@@ -32,7 +32,7 @@ Rectangle {
                 MouseArea { Layout.fillWidth: true; implicitHeight: title.implicitHeight; onClicked: d.open = !d.open; cursorShape: Qt.PointingHandCursor
                     RowLayout { id: title; width: parent.width
                         PC.Label { text: d.m.name; font.bold: true }
-                        PC.Label { text: d.m.space + (d.m.dm ? " + DMs" : ""); color: Kirigami.Theme.disabledTextColor; elide: Text.ElideRight; Layout.fillWidth: true }
+                        PC.Label { text: (d.m.agent || "claude") + " · " + d.m.space + (d.m.dm ? " + DMs" : ""); color: Kirigami.Theme.disabledTextColor; elide: Text.ElideRight; Layout.fillWidth: true }
                     }
                 }
                 PC.Label { text: d.app.statusText(d.m) + (d.m.rulesPending ? " · new rules pending" : ""); color: d.app.statusColor(d.m.status); font: Kirigami.Theme.smallFont }
@@ -44,9 +44,9 @@ Rectangle {
             }
             PC.ToolButton {
                 icon.name: "utilities-terminal"
-                enabled: !d.m.sessionAlive
+                enabled: !d.m.sessionAlive && d.app.opening !== d.m.name
                 onClicked: d.app.openSession(d.m)
-                PC.ToolTip.text: d.m.sessionAlive ? "Session is already open" : d.m.session ? "Resume the session in Konsole" : "Start a session in Konsole"; PC.ToolTip.visible: hovered
+                PC.ToolTip.text: d.app.opening === d.m.name ? "Starting the session…" : d.m.sessionAlive ? "Session is already open" : (d.m.session ? "Resume the " : "Start a ") + (d.m.agent || "claude") + " session in Konsole"; PC.ToolTip.visible: hovered
             }
             PC.ToolButton { icon.name: d.open ? "arrow-up" : "document-edit"; onClicked: d.open = !d.open; PC.ToolTip.text: "Instructions"; PC.ToolTip.visible: hovered }
         }
@@ -91,6 +91,11 @@ Rectangle {
                     text: "Smart triage"; checked: d.m.triage
                     onToggled: d.app.api("PATCH", "/monitors/" + encodeURIComponent(d.m.name), { triage: checked }, () => d.app.refresh())
                     PC.ToolTip.text: "A small model screens messages first; the session wakes only when it seems needed. Skipped messages reach it later as background."; PC.ToolTip.visible: hovered
+                }
+                PC.ComboBox {
+                    model: d.app.agents; currentIndex: Math.max(0, d.app.agents.indexOf(d.m.agent || "claude"))
+                    onActivated: d.app.api("PATCH", "/monitors/" + encodeURIComponent(d.m.name), { agent: d.app.agents[currentIndex] }, () => d.app.refresh())
+                    PC.ToolTip.text: "CLI that runs this monitor (switching starts a new session)"; PC.ToolTip.visible: hovered
                 }
                 PC.CheckBox {
                     text: "App DMs"; checked: !!d.m.dm

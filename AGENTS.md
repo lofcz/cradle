@@ -10,7 +10,8 @@ You are setting up or operating cradle. Read only the doc the task needs.
 | Chat app (taggable identity, cards, DMs) | [docs/setup/03-chat-app.md](docs/setup/03-chat-app.md) |
 | Push: Workspace Events → Pub/Sub | [docs/setup/04-push-events.md](docs/setup/04-push-events.md) |
 | gchat-hub daemon + Plasma widget + new monitor | [docs/setup/05-hub-and-widget.md](docs/setup/05-hub-and-widget.md) |
-| You ARE a monitor session: protocol | [docs/monitor-protocol.md](docs/monitor-protocol.md) |
+| Run a monitor on claude / codex / cx / agy | [docs/setup/06-agents.md](docs/setup/06-agents.md) |
+| You ARE a monitor session (any CLI): protocol | [docs/monitor-protocol.md](docs/monitor-protocol.md) |
 | Reading inbound images/files/Drive docs; sending files | [docs/attachments.md](docs/attachments.md) |
 | Before/after screenshots and videos for reports | [docs/before-after.md](docs/before-after.md) |
 | Things that broke before | [docs/gotchas.md](docs/gotchas.md) |

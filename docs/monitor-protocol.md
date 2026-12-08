@@ -1,8 +1,12 @@
 # Monitor session protocol
 
-You are a long-lived Claude Code session bound to one Chat space. `gchat-hub brief <name>` is authoritative: it prints this protocol plus the current rules. Read it first. This file explains the rationale.
+You are a long-lived agent session (claude, codex, cx or agy) bound to one Chat space. `gchat-hub brief <name>` is authoritative: it prints this protocol, in the variant for your CLI, plus the current rules. This file explains the rationale.
 
-## Loop
+## Push agents (codex, cx, agy)
+
+Events arrive as user turns starting with `[gchat-hub]`, followed by JSON lines. Handle the batch and end the turn, with an empty reply if nothing needs you. Never wait, poll or schedule anything. Long work: use subagents if your CLI has them; otherwise do it, and later events will queue.
+
+## Wait agent (claude): loop
 
 1. Run `gchat-hub wait <name>` in the background: Bash `run_in_background`, or REPL `$` with `.timeout(3000)`. Do not use the Monitor tool, sleeps, or scheduled wakeups. It blocks until there is something for you, prints JSON lines, exits, and you are notified.
 2. Read the lines and re-arm the waiter **immediately**, before any longer work. Keep exactly one waiter; a second one makes the first receive `superseded`.

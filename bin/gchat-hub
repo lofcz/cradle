@@ -7,15 +7,17 @@
 //   gchat-hub serve                 the daemon (systemd --user: gchat-hub.service), http://127.0.0.1:47823
 //   gchat-hub brief <name>          what a session must read first: protocol + current rules
 //   gchat-hub wait <name>           blocks until there is something for <name>; prints JSON lines, exits
+//   gchat-hub open <name>           shell command that opens the monitor's session (creates one for push agents)
 //   gchat-hub state                 JSON state (what the widget shows)
+// Each monitor picks its CLI (monitor.agent): claude waits by itself; codex, cx and agy get events pushed in.
 import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, watch, renameSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 
 const HOME = homedir();
 const CONF = join(HOME, ".config/ai-assistant");
-const DIR = join(CONF, "monitors");
-const CACHE = join(HOME, ".cache/gchat/hub");
+const DIR = process.env.GCHAT_HUB_DIR ?? join(CONF, "monitors");             // overridable for tests
+const CACHE = process.env.GCHAT_HUB_CACHE ?? join(HOME, ".cache/gchat/hub");
 const PORT = Number(process.env.GCHAT_HUB_PORT ?? 47823);
 const BASE = "http://127.0.0.1:" + PORT;
 mkdirSync(DIR, { recursive: true }); mkdirSync(CACHE, { recursive: true });
@@ -48,11 +50,13 @@ if (cmd && cmd !== "serve") {
   }
   if (cmd === "brief" && name) { console.log(await get("/brief/" + name)); process.exit(0); }
   if (cmd === "state") { console.log(await get("/state")); process.exit(0); }
-  console.log("gchat-hub serve | brief <name> | wait <name> | state"); process.exit(cmd === "help" ? 0 : 1);
+  if (cmd === "open" && name) { console.log(JSON.parse(await get("/open/" + name)).cmd); process.exit(0); }
+  console.log("gchat-hub serve | brief <name> | wait <name> | open <name> | state");  process.exit(cmd === "help" ? 0 : 1);
 }
 
 // ---------------------------------------------------------------- daemon
-type Mon = { name: string; space: string; cwd?: string; session?: string; paused?: boolean; dm?: boolean; pull?: string; wsSub?: string; created?: string; triage?: boolean };
+type Agent = "claude" | "codex" | "cx" | "agy";
+type Mon = { name: string; space: string; cwd?: string; session?: string; paused?: boolean; dm?: boolean; pull?: string; wsSub?: string; created?: string; triage?: boolean; agent?: Agent; agentArgs?: string[] };
 type Ev = Record<string, any>;
 const MONS = join(DIR, "monitors.json");
 const QUEUES = join(CACHE, "queues.json");
@@ -66,7 +70,7 @@ const rulesFile = (n: string) => join(DIR, n + ".md");
 const globalText = () => readText(join(DIR, "global.md"));
 
 // per-monitor runtime: queue survives restarts, the rest is live state
-type Rt = { queue: Ev[]; recent: Ev[]; incoming?: Ev[]; triageAt?: number; triageTimer?: any; triaging?: boolean; waiter?: (s: string) => void; armedAt?: number; lastWait?: number; lastDelivered?: number; rulesSeen?: string; sessionAlive?: boolean };
+type Rt = { queue: Ev[]; recent: Ev[]; incoming?: Ev[]; triageAt?: number; triageTimer?: any; triaging?: boolean; waiter?: (s: string) => void; armedAt?: number; lastWait?: number; lastDelivered?: number; rulesSeen?: string; sessionAlive?: boolean; pushing?: boolean; pushError?: string; retryTimer?: any };
 const saved = readJson(QUEUES, {});
 const rt: Record<string, Rt> = {};
 const R = (n: string): Rt => (rt[n] ??= { queue: saved[n]?.queue ?? [], recent: saved[n]?.recent ?? [], rulesSeen: saved[n]?.rulesSeen, lastDelivered: saved[n]?.lastDelivered });
@@ -75,13 +79,27 @@ const rulesHash = (n: string) => String(Bun.hash(globalText() + "\u0000" + readT
 
 function flush(n: string) {
   const m = mons.find((x) => x.name === n), r = R(n);
-  if (!m || m.paused || !r.waiter) return;
+  if (!m || m.paused) return;
+  const pushed = isPush(m);
+  if (!pushed && !r.waiter) return;
+  // push agents: one delivery at a time; agy also waits while its conversation is open interactively
+  if (pushed && (r.pushing || r.retryTimer || (agentOf(m) === "agy" && r.sessionAlive))) return;
   const out: Ev[] = [];
   const h = rulesHash(n);
   if (r.rulesSeen && r.rulesSeen !== h) out.push({ type: "rules", note: "The rules changed. These replace everything you were told before (global + yours).", global: globalText().trim(), instructions: readText(rulesFile(n)).trim() });
   if (!out.length && !r.queue.some((e) => !e.held)) return;
   out.push(...r.queue.map((e) => e.held ? { ...e, type: "context", held: undefined, note: "seen by triage as not needing you; background only" } : e));
-  const w = r.waiter; r.waiter = undefined; r.armedAt = undefined;
+  if (pushed) {
+    const batch = r.queue, prevRules = r.rulesSeen; r.queue = []; r.pushing = true; r.rulesSeen = h; persist();
+    deliver(m, out).then(() => { r.pushError = undefined; r.lastDelivered = Date.now(); },
+      (e) => {   // keep the events, retry in a minute
+        r.pushError = String(e?.message ?? e).slice(0, 300); log("deliver", n, r.pushError);
+        r.queue = [...batch, ...r.queue]; r.rulesSeen = prevRules;
+        r.retryTimer = setTimeout(() => { r.retryTimer = undefined; flush(n); }, 60_000);
+      }).finally(() => { r.pushing = false; persist(); flush(n); });
+    return;
+  }
+  const w = r.waiter!; r.waiter = undefined; r.armedAt = undefined;
   r.rulesSeen = h; r.queue = []; r.lastDelivered = Date.now(); persist();
   w(out.map((e) => JSON.stringify(e)).join("\n") + "\n");
 }
@@ -106,6 +124,95 @@ function claudeBin() {
   for (const v of vs) if (existsSync(join(nvm, v, "bin/claude"))) return join(nvm, v, "bin/claude");
   return "claude";
 }
+
+// ---- agents: which CLI runs a monitor's session (monitor.agent; default config.defaultAgent or claude)
+// claude: the session blocks on `gchat-hub wait` itself (background task, notified on exit).
+// codex / cx / agy: the hub pushes each batch into the session as a new user turn.
+//   codex, cx: `queue --thread <id> --message … --resume` through the shared app-server daemon (an open TUI shows it live)
+//   agy:       `agy --conversation <id> -p …` headless; held while the conversation is open interactively
+const AGENTS: Agent[] = ["claude", "codex", "cx", "agy"];
+const agentOf = (m: Mon): Agent => (AGENTS.includes(m.agent as Agent) ? m.agent : AGENTS.includes(CFG.defaultAgent) ? CFG.defaultAgent : "claude") as Agent;
+const isPush = (m: Mon) => agentOf(m) !== "claude";
+const binOf = (a: Agent) => a === "claude" ? claudeBin() : (Bun.which(a) ?? join(HOME, ".local/bin", a));
+// Headless turns cannot ask for approval: by default they run with full access (override per monitor or in config.agentArgs).
+const DEFAULT_ARGS: Record<Agent, string[]> = { claude: [], codex: ["-s", "danger-full-access"], cx: ["-s", "danger-full-access"], agy: ["--dangerously-skip-permissions"] };
+const argsOf = (m: Mon): string[] => m.agentArgs ?? CFG.agentArgs?.[agentOf(m)] ?? DEFAULT_ARGS[agentOf(m)];
+const daemonArgs = (a: Agent) => a === "cx" ? ["--remote", "unix://"] : [];   // the cx launcher adds --no-daemon unless --remote is given
+async function run(c: string[], o: { stdin?: string; cwd?: string; timeoutMs?: number } = {}) {
+  const p = Bun.spawn(c, { stdin: o.stdin !== undefined ? new Blob([o.stdin]) : "ignore", stdout: "pipe", stderr: "pipe", cwd: o.cwd && existsSync(o.cwd) ? o.cwd : HOME });
+  const kill = o.timeoutMs ? setTimeout(() => p.kill(), o.timeoutMs) : undefined;
+  const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
+  const code = await p.exited; clearTimeout(kill);
+  return { out, err, code };
+}
+const fail = (what: string, x: { out: string; err: string; code: number }) => new Error(what + " exited " + x.code + ": " + (x.err.split("\n").filter((l) => l && !/rmcp::|^\s*$/.test(l)).slice(-3).join(" | ") || x.out.slice(-300)));
+// a new session for a push agent: the first turn is the brief (+ any events); returns the session id
+async function startSession(m: Mon, prompt: string): Promise<string> {
+  const a = agentOf(m), bin = binOf(a);
+  if (a === "codex" || a === "cx") {
+    const x = await run([bin, "exec", ...argsOf(m), "--json", "--skip-git-repo-check", "-C", m.cwd || HOME, "-"], { stdin: prompt, cwd: m.cwd });
+    const id = x.out.split("\n").map((l) => { try { return JSON.parse(l); } catch { return null; } }).find((e) => e?.type === "thread.started")?.thread_id;
+    if (!id) throw fail(a + " exec", x);
+    const failed = x.out.split("\n").map((l) => { try { return JSON.parse(l); } catch { return null; } }).find((e) => e?.type === "turn.failed");
+    if (failed) log("start", m.name, "session " + id + " created, first turn failed: " + JSON.stringify(failed.error).slice(0, 200));
+    return id;
+  }
+  if (a === "agy") {
+    const x = await run([bin, ...argsOf(m), "--output-format", "json", "-p", prompt], { cwd: m.cwd });
+    const id = (() => { try { return JSON.parse(x.out.trim().split("\n").pop()!).conversation_id; } catch { return undefined; } })();
+    if (!id) throw fail("agy", x);
+    return id;
+  }
+  throw new Error("claude sessions are started from a terminal (GET /open/<name>)");
+}
+async function pushTurn(m: Mon, text: string) {
+  const a = agentOf(m), bin = binOf(a);
+  if (a === "codex" || a === "cx") {
+    const x = await run([bin, "queue", ...daemonArgs(a), "--thread", m.session!, "--message", text, "--resume"], { cwd: m.cwd, timeoutMs: 120_000 });
+    if (x.code !== 0) throw fail(a + " queue", x);
+    return;
+  }
+  if (a === "agy") {
+    const x = await run([bin, ...argsOf(m), "--conversation", m.session!, "--output-format", "json", "-p", text], { cwd: m.cwd });
+    if (x.code !== 0) throw fail("agy", x);
+    const res = (() => { try { return JSON.parse(x.out.trim().split("\n").pop()!); } catch { return null; } })();
+    if (res?.status && res.status !== "SUCCESS") throw new Error("agy turn " + res.status + ": " + String(res.response ?? res.error ?? "").slice(0, 200));
+    return;
+  }
+}
+const MAX_PUSH = 100_000;   // one argv string must stay under the kernel's 128 KiB limit
+async function deliver(m: Mon, events: Ev[]) {
+  let lines = events.map((e) => JSON.stringify(e)).join("\n");
+  if (lines.length > MAX_PUSH) lines = "{\"type\":\"note\",\"note\":\"batch truncated; read the rest with gchat read\"}\n" + lines.slice(-MAX_PUSH);
+  const text = "[gchat-hub] Events for monitor \"" + m.name + "\" (JSON lines, oldest first). Handle them per your brief. If nothing needs you, end the turn with an empty reply.\n" + lines;
+  const session = mons.find((x) => x.name === m.name)?.session ?? m.session;
+  if (!session) { setSession(m.name, await startSession(m, brief(m).replace(/Nothing to do until the first delivery.*\n$/, "") + "\n" + text)); return; }
+  await pushTurn({ ...m, session }, text);
+}
+// monitors.json may be reloaded (fs watch) while a delivery runs: write the session to the current object, by name
+function setSession(name: string, id: string) { const cur = mons.find((x) => x.name === name); if (cur) { cur.session = id; saveMons(); } }
+const sq = (s: string) => "'" + s.replace(/'/g, "'\\''") + "'";
+// the command a terminal runs to open (or create) the monitor's session
+async function openCommand(m: Mon): Promise<string> {
+  const a = agentOf(m), bin = sq(a === "claude" ? "claude" : a);
+  if (a === "claude") {
+    const prompt = sq("You are the gchat monitor \"" + m.name + "\". Run gchat-hub brief " + m.name + " now and follow it; replace any older chat-watching setup you had (stop old wait-*.ts or gchat watch background tasks).");
+    if (m.session) return "claude --resume " + sq(m.session) + " " + prompt;
+    const id = crypto.randomUUID(); setSession(m.name, id);
+    return "claude --session-id " + sq(id) + " -n " + sq("gchat-" + m.name) + " " + prompt;
+  }
+  let id = m.session;
+  if (!id) { id = await startSession(m, brief(m)); setSession(m.name, id); }
+  if (a === "agy") return bin + " --conversation " + sq(id);
+  return bin + " " + daemonArgs(a).map(sq).join(" ") + " resume " + sq(id);
+}
+// triage model: config.triage = { agent: "claude"|"codex"|"cx"|"agy", model?, args? } (default claude haiku)
+function triageCmd(sys: string, msg: string): { cmd: string[]; stdin?: string } {
+  const t = CFG.triage ?? {}; const a: Agent = AGENTS.includes(t.agent) ? t.agent : "claude"; const extra: string[] = t.args ?? [];
+  if (a === "claude") return { cmd: [claudeBin(), "-p", "--model", t.model ?? "haiku", "--tools", "", "--no-session-persistence", "--strict-mcp-config", "--setting-sources", "", "--system-prompt", sys, ...extra], stdin: msg };
+  if (a === "agy") return { cmd: [binOf(a), ...(t.model ? ["--model", t.model] : []), ...extra, "-p", sys + "\n\n" + msg] };
+  return { cmd: [binOf(a), "exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only", ...(t.model ? ["-m", t.model] : []), ...extra, sys + "\n\n" + msg] };
+}
 const ADDRESSED = new RegExp(CFG.addressed ?? "\\bbot\\b|\\bai\\b|claude", "i");
 async function triage(n: string) {
   const r = R(n), m = mons.find((x) => x.name === n);
@@ -125,9 +232,8 @@ async function triage(n: string) {
         "SKIP when people talk among themselves, small talk, thanks, acknowledgements, jokes not aimed at the AI, information for the team, or messages addressed to another specific person that do not need the AI. When unsure, WAKE. " +
         "Reply with exactly WAKE or SKIP, a space, and a reason of at most 8 words.";
       const msg = "Recent conversation (oldest first; may include the AI's own messages):\n" + ctx.slice(-6000) + "\n\nNEW messages to decide on:\n" + batch.map((e) => e.sender + ": " + preview(e)).join("\n");
-      const p = Bun.spawn([claudeBin(), "-p", "--model", "haiku", "--tools", "", "--no-session-persistence", "--strict-mcp-config", "--setting-sources", "", "--system-prompt", sys], { stdin: new Blob([msg]), stdout: "pipe", stderr: "pipe", cwd: CACHE });
-      const kill = setTimeout(() => p.kill(), 45_000);
-      const out = await new Response(p.stdout).text(); await p.exited; clearTimeout(kill);
+      const tc = triageCmd(sys, msg);
+      const out = (await run(tc.cmd, { stdin: tc.stdin, cwd: CACHE, timeoutMs: 45_000 })).out;
       const line = out.split("\n").map((s) => s.trim()).reverse().find((s) => /^(WAKE|SKIP)\b/.test(s));
       if (line) { verdict = line.slice(0, 4); why = line.slice(5).trim(); } else why = "triage failed, woke to be safe";
     }
@@ -231,31 +337,42 @@ if (APP_SUB) (async () => {
 })();
 
 // is the monitor's Claude session running? (its id is on the command line when started from the widget)
-function claudeCmdlines(): string {
+function agentCmdlines(): string {
   let all = "";
-  for (const p of readdirSync("/proc")) if (/^\d+$/.test(p)) { try { const c = readFileSync("/proc/" + p + "/cmdline", "utf8"); if (c.includes("claude")) all += c + "\n"; } catch {} }
+  for (const p of readdirSync("/proc")) if (/^\d+$/.test(p)) { try { const c = readFileSync("/proc/" + p + "/cmdline", "utf8"); if (/claude|codex|cx-binary|agy/.test(c)) all += c.replace(/\0/g, " ") + "\n"; } catch {} }
   return all;
 }
-setInterval(() => { const all = claudeCmdlines(); for (const m of mons) R(m.name).sessionAlive = !!m.session && all.includes(m.session); }, 5000);
+// an interactive session open on the monitor's id (headless pushes from the hub itself don't count: they pass -p / queue)
+setInterval(() => {
+  const all = agentCmdlines().split("\n").filter((l) => !/ (-p|--print|queue|exec) /.test(l + " ")).join("\n");
+  for (const m of mons) { const r = R(m.name); const was = r.sessionAlive; r.sessionAlive = !!m.session && all.includes(m.session); if (was && !r.sessionAlive) flush(m.name); }
+}, 5000);
 
 const BT = String.fromCharCode(96), code = (s: string) => BT + s + BT;
 function brief(m: Mon) {
+  const push = isPush(m);
+  const how = push ? [
+    "- You do not wait or poll. gchat-hub delivers events to you as new user messages starting with " + code("[gchat-hub]") + ", followed by JSON lines. Between deliveries you are idle; that is normal.",
+    "- One delivery is one turn: handle it, then end the turn. When a batch needs nothing from you, end with an empty reply.",
+    "- Long work: hand it to subagents or background workers if you have them; otherwise just do it. New events queue in the hub and arrive after your turn.",
+  ] : [
+    "- Wait for work with " + code("gchat-hub wait " + m.name) + ", run in the background (Bash with run_in_background, or a REPL " + code("$") + " command with .timeout(3000) so it moves to the background). It blocks until there is something for you, prints JSON lines and exits; you are notified when it exits. It never needs restarting on a timer, and do not use the Monitor tool for it.",
+    "- Keep exactly one waiter. Re-arm it right after reading its output, before you start longer work; long work goes to agents.",
+    "- When a batch needs nothing from you, re-arm and end your turn with no text at all.",
+  ];
   return "# You are the Google Chat monitor \"" + m.name + "\" (space: " + m.space + ")\n\n" +
-    "## How this works\n" +
-    "- Wait for work with " + code("gchat-hub wait " + m.name) + ", run in the background (Bash with run_in_background, or a REPL " + code("$") + " command with .timeout(3000) so it moves to the background). It blocks until there is something for you, prints JSON lines and exits; you are notified when it exits. It never needs restarting on a timer, and do not use the Monitor tool for it.\n" +
-    "- Keep exactly one waiter. Re-arm it right after reading its output, before you start longer work; long work goes to agents.\n" +
-    "- Be quiet and cheap. Every turn you take costs a lot, so: when a batch needs nothing from you, re-arm and end your turn with no text at all. Never report that the chat is quiet, that the waiter is running or re-armed, that something is not addressed to you, or how long nothing has happened. Never check the waiter's health, never schedule wakeups or polls for it: the hub restarts nothing on timers and the user's desktop widget shows its state. Don't narrate background agents that are still running.\n" +
+    "## How this works\n" + how.join("\n") + "\n" +
+    "- Be quiet and cheap. Every turn costs a lot. Never report that the chat is quiet, that you are waiting, that something is not addressed to you, or how long nothing has happened. Never schedule wakeups or polls: the hub does the waiting and the user's desktop widget shows its state. Don't narrate background work that is still running.\n" +
     "- Write to the user in this session only for: work you finished, a decision they must make, or something that failed.\n" +
-    "- Messages are pre-screened by a small model: you are woken only when something seems to need you. Lines of type " + code("context") + " are messages it judged as not needing you, given for background; act on them only if they clearly do.\n" +
-    "- Line types: " + code("message") + " (new message in your space: sender, text, message id, thread), " + code("dm") + " (direct message to the app), " + code("watchdog") + " (Google side needs attention: tell the user in this session), " + code("rules") + ", " + code("superseded") + ".\n" +
+    "- Messages are pre-screened by a small model: you get them only when something seems to need you. Lines of type " + code("context") + " are messages it judged as not needing you, given for background; act on them only if they clearly do.\n" +
+    "- Line types: " + code("message") + " (new message in your space: sender, text, message id, thread, images = local file paths you can open, files = attachment names), " + code("dm") + " (direct message to the app), " + code("app") + " (card click: params), " + code("watchdog") + " (Google side needs attention: tell the user in this session), " + code("rules") + (push ? "" : ", " + code("superseded")) + ".\n" +
     "- " + code("rules") + ": the global rules or your instructions were edited. That line's text REPLACES everything you were told before, including the rules below. Adopt it silently and keep going.\n" +
-    "- " + code("superseded") + ": another waiter took over this monitor. Do not re-arm.\n" +
-    "- When paused from the widget your waiter just stays quiet; leave it armed.\n" +
-    "- Chat: " + code("ai-say " + m.space + " \"text\"") + " posts as the app; " + code("gchat react " + m.space + " <messageId> <emoji>") + "; " + code("gchat read " + m.space + " --since 1h") + " for context; " + code("gchat help") + " for the rest.\n" +
+    (push ? "" : "- " + code("superseded") + ": another waiter took over this monitor. Do not re-arm.\n- When paused from the widget your waiter just stays quiet; leave it armed.\n") +
+    "- Chat (shell commands): " + code("ai-say " + m.space + " \"text\"") + " posts as the app (@First Last becomes a mention; --file a.png,b.mp4 attaches); " + code("gchat react " + m.space + " <messageId> <emoji>") + "; " + code("gchat read " + m.space + " --since 1h") + " for context; " + code("gchat download " + m.space + " <messageId> --out dir") + " for files and Drive docs; " + code("before-after out.png before.png after.png") + " for comparison images; " + code("gchat help") + " for the rest.\n" +
     "- The user edits these rules in a desktop widget. Change them yourself only when the user asks you to remember something: for every chat in " + join(DIR, "global.md") + ", for this one in " + rulesFile(m.name) + ".\n\n" +
     "## Global rules (all monitors)\n\n" + (globalText().trim() || "(none)") + "\n\n" +
     "## Instructions for " + m.name + "\n\n" + (readText(rulesFile(m.name)).trim() || "(none)") + "\n\n" +
-    "Now arm the waiter: " + code("gchat-hub wait " + m.name) + ".\n";
+    (push ? "Nothing to do until the first delivery: acknowledge in one word.\n" : "Now arm the waiter: " + code("gchat-hub wait " + m.name) + ".\n");
 }
 
 const started = Date.now();
@@ -265,8 +382,11 @@ function state() {
     global: globalText(),
     monitors: mons.map((m) => {
       const r = R(m.name);
-      const status = m.paused ? "paused" : r.waiter ? "listening" : r.lastDelivered && Date.now() - r.lastDelivered < 3600e3 && r.sessionAlive !== false ? "working" : "offline";
-      return { ...m, triage: m.triage !== false, triaging: !!r.triaging || !!r.incoming?.length, held: r.queue.filter((e) => e.held).length, instructions: readText(rulesFile(m.name)), status, armedAt: r.armedAt ?? null, lastWait: r.lastWait ?? null, lastDelivered: r.lastDelivered ?? null, queued: r.queue.filter((e) => !e.held).length, rulesPending: !!r.rulesSeen && r.rulesSeen !== rulesHash(m.name), sessionAlive: !!r.sessionAlive, recent: r.recent.slice(0, 5) };
+      const push = isPush(m);
+      const status = m.paused ? "paused"
+        : push ? (r.pushError ? "error" : r.pushing ? "working" : "listening")
+        : r.waiter ? "listening" : r.lastDelivered && Date.now() - r.lastDelivered < 3600e3 && r.sessionAlive !== false ? "working" : "offline";
+      return { ...m, agent: agentOf(m), delivery: push ? "push" : "wait", error: r.pushError ?? null, heldOpen: push && agentOf(m) === "agy" && !!r.sessionAlive, triage: m.triage !== false, triaging: !!r.triaging || !!r.incoming?.length, held: r.queue.filter((e) => e.held).length, instructions: readText(rulesFile(m.name)), status, armedAt: r.armedAt ?? null, lastWait: r.lastWait ?? null, lastDelivered: r.lastDelivered ?? null, queued: r.queue.filter((e) => !e.held).length, rulesPending: !!r.rulesSeen && r.rulesSeen !== rulesHash(m.name), sessionAlive: !!r.sessionAlive, recent: r.recent.slice(0, 5) };
     }),
   };
 }
@@ -285,7 +405,11 @@ Bun.serve({
       return J({ aliases: aliases(), spaces: list.map((s: any) => ({ name: s.id ?? s.name, displayName: s.displayName || s.name || s.id, type: s.spaceType ?? s.type })) });
     }
     if (req.method === "GET" && p[0] === "brief" && m) { R(m.name).rulesSeen = rulesHash(m.name); persist(); return new Response(brief(m)); }
+    if (req.method === "GET" && p[0] === "open" && m) {
+      try { return J({ cmd: await openCommand(m), cwd: m.cwd ?? "", agent: agentOf(m) }); } catch (e: any) { return J({ error: String(e?.message ?? e) }, 500); }
+    }
     if (req.method === "GET" && p[0] === "wait" && m) {
+      if (isPush(m)) return J({ error: m.name + " runs on " + agentOf(m) + ": the hub pushes events into the session; nothing to wait for" }, 409);
       const r = R(m.name);
       r.waiter?.(JSON.stringify({ type: "superseded" }) + "\n");
       r.rulesSeen ??= rulesHash(m.name);
@@ -306,6 +430,7 @@ Bun.serve({
     if (req.method === "POST" && p[0] === "monitors" && !p[1]) {
       const b = await body() as Mon;
       if (!NAME.test(b.name ?? "") || !b.space) return J({ error: "name (a-z0-9_-) and space are required" }, 400);
+      if (b.agent !== undefined && !AGENTS.includes(b.agent)) return J({ error: "agent must be one of " + AGENTS.join(", ") }, 400);
       const old = mons.find((x) => x.name === b.name);
       const next: Mon = { ...old, ...b, created: old?.created ?? new Date().toISOString() };
       mons = old ? mons.map((x) => x === old ? next : x) : [...mons, next];
@@ -314,6 +439,7 @@ Bun.serve({
     }
     if (req.method === "PATCH" && p[0] === "monitors" && m) {
       const b = await body() as Partial<Mon>; delete (b as any).name;
+      if (b.agent !== undefined && agentOf({ ...m, agent: b.agent }) !== agentOf(m) && !b.session) b.session = undefined;   // a session belongs to one CLI
       Object.assign(m, b); saveMons(); syncLoops(); flush(m.name); return J(m);
     }
     if (req.method === "DELETE" && p[0] === "monitors" && m) {
