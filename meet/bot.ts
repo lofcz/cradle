@@ -41,6 +41,16 @@ async function lobby(page: Page, o: Parameters<typeof joinMeet>[0], close: () =>
     // diagnostics: the lobby's visible buttons, logged when they change
     const labels = (await page.evaluate(() => [...document.querySelectorAll("button,[role=button]")].filter((b: any) => b.offsetParent).map((b: any) => (b.innerText || b.getAttribute("aria-label") || "").trim().replace(/\s+/g, " ")).filter(Boolean).slice(0, 25).join(" | ")).catch(() => "")) as string;
     if (labels !== lastLabels) { lastLabels = labels; o.log("lobby buttons: " + labels.slice(0, 400)); }
+    // same account already in the call: "Join here too" hides under "Other ways to join" (next to "Switch here", which we never press)
+    if (!(await visible(join)) && await visible(btn(/^Switch here$/i))) {
+      const other = btn(/Other ways to join/i);
+      if (await visible(other)) {
+        await other.click({ timeout: 3000 }).catch(() => {}); await Bun.sleep(400);
+        const too = page.getByRole("menuitem", { name: /Join here too/i }).or(page.getByRole("button", { name: /Join here too/i })).or(page.getByText(/^Join here too$/i)).first();
+        if (await visible(too)) { await too.click({ timeout: 3000 }).catch(() => {}); asked = true; o.log("join: clicked Join here too"); break; }
+        o.log("join: 'Other ways to join' has no 'Join here too'"); await page.keyboard.press("Escape").catch(() => {});
+      }
+    }
     if (await visible(join) && await join.isEnabled().catch(() => false)) { const label = (await join.textContent().catch(() => "")) ?? ""; await join.click({ timeout: 3000 }).catch(() => {}); asked = true; o.log("join: clicked " + label.trim()); break; }
     await Bun.sleep(500);
   }
