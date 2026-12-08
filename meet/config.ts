@@ -34,6 +34,8 @@ export type MeetConfig = {
   dispatcher: { model: string; effort?: "low" | "medium" | "high"; maxContextTurns: number };
   join: { headless: boolean | "xvfb"; signedInProfile?: string; leaveWhenAloneMin: number };
   speech: { silenceBeforeSpeakMs: number; bargeInMs: number };
+  /** what the bot's camera shows: a generated agent card, a looping video file (any format ffmpeg reads; non-webm is transcoded once), or nothing */
+  video: { mode: "card" | "file" | "off"; file?: string; label: string };
 };
 export function loadConfig(): MeetConfig {
   const cfg = readJson(join(CONF, "config.json"));
@@ -47,5 +49,6 @@ export function loadConfig(): MeetConfig {
     dispatcher: { model: "haiku", effort: "low", maxContextTurns: 40, ...m.dispatcher },
     join: { headless: "xvfb", leaveWhenAloneMin: 5, ...m.join },
     speech: { silenceBeforeSpeakMs: 700, bargeInMs: 400, ...m.speech },
+    video: { mode: m.video?.file ? "file" : "card", label: "AI agent", ...m.video },
   };
 }

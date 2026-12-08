@@ -96,6 +96,14 @@ Google publishes no speaking events. Workspace Events for Meet cover only confer
 
 While someone speaks, `~/.cache/gchat/meet/<code>/diag.jsonl` records the participant tiles' markup once per second, to find Meet's active-speaker indicator, a faster signal than captions. It is not used yet.
 
+## Camera
+
+The bot never sends a real camera. `page.js` answers Meet's video `getUserMedia` with a 15 fps canvas track, so everyone can see the participant is an agent:
+
+- `meet.video.mode: "card"` (the default): a generated card with `botName` and a status line ("AI agent · listening", "speaking", "working on it…" while a task runs). A ring around it follows the TTS output level.
+- `meet.video.mode: "file"` (set automatically when `file` is given): `{"video": {"file": "/path/clip.mp4", "label": "AI agent of …"}}`. The clip loops, with `label` as a pill in the top-left corner. Playwright's Chromium can't decode H.264/AAC, so non-webm files are transcoded once with ffmpeg (VP9, 720p, 15 fps, no audio) into `~/.cache/gchat/meet/video/`. If the file is missing or ffmpeg fails, it falls back to the card.
+- `"off"`: the camera stays off in the lobby.
+
 ## Known limits
 
 - Naming relies on Meet captions (class-independent selectors: role, aria-label, text lines) and is unverified until a live test. Caption text in a language Meet doesn't caption well is irrelevant; only the name and timing are used.

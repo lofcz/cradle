@@ -139,6 +139,7 @@ async function dispatch() {
     if (d.say) say(d.say);
     if (d.action === "task") {
       if (!monitor) { log("task without --monitor, dropped:", d.task); return; }
+      bot?.status("working on it…");
       const recent = transcript.slice(-25).map((t) => (t.ai ? botName : t.speaker) + ": " + t.text).join("\n");
       await fetch(HUB + "/event/" + monitor, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
         type: "meet", meeting: code, task: d.task, said: d.say, recent, transcript: TRANSCRIPT,
@@ -171,7 +172,7 @@ async function pump() {
 // ---- control API (gchat-meet say/chat/leave talk to this)
 const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
   const p = new URL(req.url).pathname; const b: any = req.method === "POST" ? await req.json().catch(() => ({})) : {};
-  if (p === "/say") { if (!b.text?.trim()) return new Response("empty", { status: 400 }); say(String(b.text)); return new Response("queued"); }
+  if (p === "/say") { if (!b.text?.trim()) return new Response("empty", { status: 400 }); bot?.status(""); say(String(b.text)); return new Response("queued"); }
   if (p === "/chat") { await bot?.chat(String(b.text)); addTurn({ speaker: botName, text: "[chat] " + b.text, at: Date.now(), ai: true }); return new Response("sent"); }
   if (p === "/leave") { setTimeout(() => end("asked to leave"), 10); return new Response("leaving"); }
   if (p === "/state") return Response.json({ ...state, turns: transcript.length, speaking: speakingText });
@@ -193,7 +194,7 @@ try {
   // each meeting works on its own copy of the signed-in profile (Chromium locks a profile to one process)
   let profileDir = profile;
   if (profile && existsSync(profile)) { profileDir = join(dir, "profile"); Bun.spawnSync(["rm", "-rf", profileDir]); Bun.spawnSync(["cp", "-a", profile, profileDir]); for (const f of ["SingletonLock", "SingletonCookie", "SingletonSocket"]) Bun.spawnSync(["rm", "-f", join(profileDir, f)]); }
-  bot = await joinMeet({ onTitle: (t) => { state.title = t; saveState(); log("meeting title:", t); }, onSpeaker, shotOnFail: join(dir, "join-failed-" + new Date().toISOString().slice(11, 19).replace(/:/g, "") + ".png"), url, name: botName, profileDir, headless: cfg.join.headless === true, log, onAudio: (pcm) => stt.write(pcm) });
+  bot = await joinMeet({ onTitle: (t) => { state.title = t; saveState(); log("meeting title:", t); }, onSpeaker, shotOnFail: join(dir, "join-failed-" + new Date().toISOString().slice(11, 19).replace(/:/g, "") + ".png"), url, name: botName, profileDir, headless: cfg.join.headless === true, video: cfg.video, log, onAudio: (pcm) => stt.write(pcm) });
 } catch (e: any) {
   state.status = "failed"; state.error = String(e?.message ?? e); saveState(); log(state.error);
   try { const { chromium } = await import("playwright-core"); } catch {}
