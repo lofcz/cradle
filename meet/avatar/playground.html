@@ -10,6 +10,7 @@
 <script src="states/confused.js"></script>
 <script src="states/completed.js"></script>
 <script src="states/atomic.js"></script>
+<script src="states/waiting.js"></script>
 <style>
   body { margin: 0; background: #0a0b0c; color: #b8ffd0; font: 13px ui-monospace, "DejaVu Sans Mono", monospace; display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 14px; padding: 14px; box-sizing: border-box; min-height: 100vh; }
   #main { display: flex; flex-direction: column; gap: 12px; align-items: center; }
@@ -59,6 +60,8 @@
   const pick = (s) => { hostState = s; for (const k in btns) btns[k].classList.toggle("on", (k === "auto" ? undefined : k) === s); };
   for (const s of ["auto", ...CradleFace.states]) { const b = document.createElement("button"); b.textContent = s; b.onclick = () => pick(s === "auto" ? undefined : s); $("states").appendChild(b); btns[s] = b; }
   pick(undefined);
+  // the welcome: atomic plays once at the start, then hands over to the automatic states
+  let welcomeUntil = CradleFace.states.includes("atomic") ? 6.5 : 0; if (welcomeUntil) pick("atomic");
   // speed: slider 0..1 maps log-wise to 0.05x..2x
   const speed = () => 0.05 * Math.pow(40, +$("speed").value);
   $("speed").oninput = () => ($("sv").textContent = speed().toFixed(2) + "×");
@@ -78,6 +81,7 @@
     let dt = Math.min(0.1, (now - last) / 1000) * speed(); last = now;
     if (paused) dt = stepOnce ? 1 / 24 : 0; stepOnce = false;
     t += dt;
+    if (welcomeUntil && t > welcomeUntil) { welcomeUntil = 0; if (hostState === "atomic") pick(undefined); }
     if ($("tour").checked && t > nextTour) { const all = [undefined, ...CradleFace.states.filter((s) => !["idle", "speaking", "listening"].includes(s))];
       pick(all[Math.floor(Math.random() * all.length)]); const r = Math.random(); $("talk").checked = r < 0.4; $("crowd").checked = r > 0.75; nextTour = t + 3; }
     const speak = $("talk").checked ? Math.max(0, Math.sin(t * 17) * 0.5 + Math.sin(t * 5.3) * 0.35 + Math.sin(t * 1.1) * 0.2) : +$("speak").value;

@@ -1,81 +1,85 @@
-// "atomic": the figure is replaced by a flat atomic-age poster scene: a desert horizon and a mushroom cloud that rises,
-// billows and keeps slowly rolling. Entry: a white flash covers the swap, rays and a ground shock ring, a short screen
-// shake. Hold: lobes breathe, the cap drifts up, shock rings keep leaving the base. Exit: the whole scene (rendered to
-// its own buffer) fades with the weight, revealing the figure again. Screen space, between the header and the footer.
+// "atomic": the figure is replaced by a test-site shot of a mushroom cloud, in the style of a posterised archive
+// photograph on the phosphor: a turbulent density field (stem, rolling cap, ground surge) computed per pixel at a third
+// of the resolution, lit from within while the fireball is hot, and quantised to flat tone bands.
+// Entry: a white flash covers the swap, the fireball lifts off and the cloud climbs for ~4 s, a shock front runs along
+// the ground, the picture shakes. Hold: the cap keeps rolling over, the stem keeps streaming up, the glow cools.
+// Exit: the whole picture fades with the weight. Screen space, between the header and the footer.
 (function () {
-  const TAU = Math.PI * 2;
   const sm = (u) => (u <= 0 ? 0 : u >= 1 ? 1 : u * u * (3 - 2 * u));
   const bump = (x, rise, hold, fall) => (x <= 0 ? 0 : x < rise ? sm(x / rise) : x < rise + hold ? 1 : 1 - sm((x - rise - hold) / fall));
-  const INK = "#01140a", SKY = "#04200e", GROUND = "#0b3f1f", CLOUD = "#3bc474", SHADE = "#22914c", FAR = "#0f5229";
-  const W = 944, H = 616, TOP = 86, BOT = 560, HZ = 452, CX = 472;
-  let buf = null;
-  // a cloud mass as overlapping discs: ink pass (grown discs) then fill pass gives one clean outline around the union
-  function blob(g, S, discs, fillCol, lw) {
-    g.fillStyle = INK; for (const [x, y, r] of discs) { g.beginPath(); g.arc(x, y, r + lw, 0, TAU); g.fill(); }
-    g.fillStyle = fillCol; for (const [x, y, r] of discs) { g.beginPath(); g.arc(x, y, r, 0, TAU); g.fill(); }
+  const W = 944, H = 616, TOP = 86, BOT = 560, HZ = 468, CX = 472, UNIT = 222, SC = 2;
+  const LW = Math.ceil(W / SC), LH = Math.ceil(H / SC), R0 = Math.floor(TOP / SC), R1 = Math.ceil(BOT / SC);
+  // palette, dark to bright (ABGR for the Uint32 view)
+  const PALHEX = ["#010903", "#02140a", "#062a14", "#0c4623", "#15693a", "#229450", "#3bc474", "#7df0a6", "#d8ffe4"];
+  const PAL = PALHEX.map((h) => { const n = parseInt(h.slice(1), 16); return (255 << 24) | ((n & 255) << 16) | (((n >> 8) & 255) << 8) | (n >> 16); });
+  // value noise, periodic in y with period P (so the polar lookup in the cap has no seam)
+  const NT = 64, TAB = new Float32Array(NT * NT); { let s = 987654321; for (let i = 0; i < NT * NT; i++) { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; TAB[i] = s / 4294967296; } }
+  function vn(x, y, P) {
+    const xi = Math.floor(x), yi = Math.floor(y), fx = x - xi, fy = y - yi, u = fx * fx * (3 - 2 * fx), v = fy * fy * (3 - 2 * fy);
+    const x0 = xi & 63, x1 = (xi + 1) & 63, y0 = (((yi % P) + P) % P) * NT, y1 = ((((yi + 1) % P) + P) % P) * NT;
+    const a = TAB[y0 + x0], b = TAB[y0 + x1], c = TAB[y1 + x0], d = TAB[y1 + x1];
+    return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
   }
-  function unionClip(g, discs) { g.beginPath(); for (const [x, y, r] of discs) { g.moveTo(x + r, y); g.arc(x, y, r, 0, TAU); } g.clip(); }
+  const fbm = (x, y, P) => (vn(x, y, P) * 0.5 + vn(x * 2 + 17, y * 2, Math.min(64, P * 2)) * 0.3 + vn(x * 4 + 5, y * 4, Math.min(64, P * 4)) * 0.2) * 2 - 1;
+  let low = null, img = null, px = null;
 
-  function scene(g, S, t, age) {
-    const grow = 1 - Math.pow(1 - Math.min(1, age / 3.2), 3), late = Math.max(0, age - 3.2);
-    const shake = 5 * Math.exp(-age * 1.1) * Math.sin(t * 43);
-    g.fillStyle = SKY; g.fillRect(0, 0, W, H);
-    g.save(); g.translate(shake, shake * 0.6);
-    // rays from the blast point, strongest early
-    const ra = 0.1 + 0.5 * Math.exp(-age * 0.7);
-    g.fillStyle = "rgba(34,145,76," + ra + ")";
-    for (let i = 0; i < 14; i++) { const a = Math.PI + (i + 0.25) * (Math.PI / 14) + 0.02 * Math.sin(t * 0.3), b = a + Math.PI / 30; g.beginPath(); g.moveTo(CX, HZ); g.lineTo(CX + Math.cos(a) * 900, HZ + Math.sin(a) * 900); g.lineTo(CX + Math.cos(b) * 900, HZ + Math.sin(b) * 900); g.fill(); }
-    // far mesas
-    S.fill(g, S.path().m(-20, HZ).l(40, HZ - 34).l(150, HZ - 38).l(190, HZ - 12).l(260, HZ - 16).l(300, HZ).pts, FAR);
-    S.fill(g, S.path().m(650, HZ).l(700, HZ - 22).l(790, HZ - 26).l(820, HZ - 50).l(930, HZ - 52).l(970, HZ).pts, FAR);
-    // ground
-    g.fillStyle = GROUND; g.fillRect(-20, HZ, W + 40, H - HZ);
-    S.ink(g, [-20, HZ, W + 20, HZ], 3, 3, { taper: 0, color: S.pal.line });
-    for (let i = 1; i <= 4; i++) { const y = HZ + i * i * 6.5; S.ink(g, [-20, y, W + 20, y], 1.2, 1.2, { taper: 0, color: "rgba(34,145,76,.5)" }); }
-    // ground shock rings
-    for (let i = 0; i < 3; i++) { const ph = ((age * 0.28 + i / 3) % 1), r = 40 + ph * 620, a = (1 - ph) * Math.min(1, age * 2);
-      if (a > 0.02) { g.globalAlpha = a; S.ink(g, S.path().ell(CX, HZ + 10 + ph * 26, r, r * 0.11, 64).pts, 2, 4 * (1 - ph) + 1.5, { closed: true, color: S.pal.bright }); g.globalAlpha = 1; } }
-    // the cloud
-    const capY = HZ - 50 - 190 * grow - 10 * (1 - Math.exp(-late * 0.15)) + 3 * Math.sin(t * 0.5), Rx = 40 + 135 * grow, Ry = 26 + 56 * grow;
-    const stemW = 16 + 24 * grow, lw = 4;
-    // stem: flared foot, waist, flare under the cap
-    const top = capY + Ry * 0.55, st = S.path().m(CX - stemW * 2.6, HZ + 6).c(CX - stemW * 1.1, HZ - 20, CX - stemW * 0.9, HZ - 80, CX - stemW * 0.8, (HZ + top) / 2)
-      .c(CX - stemW * 0.8, top + 40, CX - stemW * 1.3, top + 14, CX - stemW * 1.9, top).l(CX + stemW * 1.9, top)
-      .c(CX + stemW * 1.3, top + 14, CX + stemW * 0.8, top + 40, CX + stemW * 0.8, (HZ + top) / 2).c(CX + stemW * 0.9, HZ - 80, CX + stemW * 1.1, HZ - 20, CX + stemW * 2.6, HZ + 6).pts;
-    S.fill(g, st, CLOUD);
-    g.save(); S.trace(g, st); g.clip(); g.fillStyle = SHADE; g.fillRect(CX + stemW * 0.15, top - 10, stemW * 4, HZ - top + 30); g.restore();
-    S.ink(g, st, lw, lw + 1, { taper: 0, color: INK });
-    for (let i = 0; i < 3; i++) { const u = ((t * 0.12 + i / 3) % 1), y = S.lerp(HZ - 20, top + 30, u); g.globalAlpha = Math.sin(u * Math.PI); // rising stripes
-      S.ink(g, S.path().m(CX - stemW * 0.75, y).q(CX, y + 12, CX + stemW * 0.75, y, 10).pts, 1.5, 3.5, { color: INK }); g.globalAlpha = 1; }
-    // condensation ring on the stem
-    const ringY = S.lerp(HZ - 30, top + 46, 0.45 + 0.05 * Math.sin(t * 0.4)), rr = stemW * (2.2 + 0.5 * grow);
-    S.fill(g, S.path().ell(CX, ringY, rr, rr * 0.2, 40).pts, CLOUD); S.ink(g, S.path().ell(CX, ringY, rr, rr * 0.2, 40).pts, lw, lw, { closed: true, color: INK });
-    // dust skirt at the foot
-    const dust = []; for (let i = -5; i <= 5; i++) { const sp = 30 * (0.4 + grow), r = (38 - Math.abs(i) * 4.6) * (0.5 + 0.6 * grow) * (1 + 0.08 * Math.sin(t * 1.1 + i * 1.9)); dust.push([CX + i * sp, HZ + 2 - r * 0.3, r]); }
-    g.save(); g.beginPath(); g.rect(-20, 0, W + 40, HZ + 14); g.clip(); blob(g, S, dust, CLOUD, lw);
-    unionClip(g, dust); g.fillStyle = SHADE; g.fillRect(CX + 10, HZ - 80, 400, 120); g.restore();
-    // cap: a ring of lobes around a core, each breathing on its own rhythm
-    const cap = [[CX, capY - Ry * 0.1, Ry * 1.05]];
-    for (let i = 0; i < 9; i++) { const a = Math.PI + (i / 8) * Math.PI, br = 1 + 0.07 * Math.sin(t * 1.25 + i * 2.1) + 0.04 * Math.sin(t * 0.6 + i);
-      cap.push([CX + Math.cos(a) * Rx * 0.74, capY + Math.sin(a) * Ry * 0.62, (Ry * 0.62 - Math.abs(i - 4) * Ry * 0.035) * br]); }
-    for (const s of [-1, 1]) cap.push([CX + s * Rx * 0.5, capY + Ry * 0.3, Ry * 0.42 * (1 + 0.06 * Math.sin(t * 0.9 + s))]); // the roll curling under
-    blob(g, S, cap, CLOUD, lw);
-    g.save(); unionClip(g, cap); // one flat shadow under and to the right
-    S.fill(g, S.path().m(CX - Rx * 1.2, capY + Ry * 0.46).q(CX, capY + Ry * 0.1, CX + Rx * 0.5, capY - Ry * 0.5, 16).l(CX + Rx * 1.3, capY - Ry * 1.2).l(CX + Rx * 1.3, capY + Ry * 1.4).l(CX - Rx * 1.2, capY + Ry * 1.4).pts, SHADE);
-    // curls
-    for (const [dx, dy, r, a0] of [[-0.46, -0.28, 0.26, 2.6], [0.1, -0.5, 0.3, 3.4], [0.5, -0.05, 0.22, 4.2], [-0.12, 0.08, 0.2, 2.2]]) {
-      const cx = CX + dx * Rx, cy = capY + dy * Ry * 1.2, rad = r * Ry * 1.3, sp = S.path();
-      for (let i = 0; i <= 26; i++) { const u = i / 26, a = a0 + u * 4.4 + 0.25 * Math.sin(t * 0.8 + dx * 5), q = rad * (1 - 0.72 * u); i ? sp.l(cx + Math.cos(a) * q, cy + Math.sin(a) * q) : sp.m(cx + Math.cos(a) * q, cy + Math.sin(a) * q); }
-      S.ink(g, sp.pts, 1.5, 4.5, { color: INK, taper: 0.5 });
+  function render(t, age) {
+    const g = 1 - Math.pow(1 - Math.min(1, age / 4.2), 2.6), late = Math.max(0, age - 4.2);
+    const hc = 0.2 + 0.98 * g + 0.04 * (1 - Math.exp(-late * 0.12)), a = 0.15 + 0.6 * g + 0.04 * (1 - Math.exp(-late * 0.1)), b = 0.11 + 0.25 * g;
+    const heat = Math.exp(-age * 0.42), rs0 = 0.065 + 0.075 * g, sp = 0.15 + 1.0 * (1 - Math.exp(-age * 0.55)), hd0 = 0.05 + 0.09 * (1 - Math.exp(-age * 0.8));
+    const ringR = age * 0.85, ringA = Math.exp(-age * 0.55), cyr = hc - 0.1 * b, K = 8 / (2 * Math.PI);
+    const xb = Math.max(a * 1.45, sp) + 0.25, yb = hc + b * 1.5 + 0.1, skyI = 0.55 + 1.3 * heat;
+    for (let j = R0; j < R1; j++) {
+      const y = (HZ - (j + 0.5) * SC) / UNIT, row = j * LW;
+      for (let i = 0; i < LW; i++) {
+        const x = ((i + 0.5) * SC - CX) / UNIT, ax = x < 0 ? -x : x;
+        let idx;
+        if (y < 0) { // ground: flat tones, a glow near the horizon while hot, the shock front running outwards
+          const rho = Math.sqrt(x * x + y * y * 30), dr = rho - ringR;
+          let v = 1.2 + 1.6 * heat * Math.exp(y * 9) * Math.exp(-ax * 0.9);
+          if (dr > -0.1 && dr < 0.02 + 0.03 * ringR) v += 2.6 * ringA; else if (dr < 0) v += 0.5 * ringA * Math.exp(dr * 2);
+          idx = v < 0 ? 0 : v > 5 ? 5 : v | 0;
+        } else {
+          let F = -9, lit = 0, inCloud = false;
+          if (ax < xb && y < yb) {
+            // undisturbed shape: cap ellipse with a flatter underside + the roll curling under, stem with flares, ground surge
+            const dy = y - hc, bb = dy > 0 ? b : b * 0.5, qc = Math.sqrt((x * x) / (a * a) + (dy * dy) / (bb * bb));
+            let Fc = 1 - qc; const tx = ax - 0.62 * a, ty = y - (hc - 0.3 * b), Ft = 1 - Math.sqrt(tx * tx + ty * ty) / (0.5 * b); if (Ft > Fc) Fc = Ft;
+            let Fs = -9; if (y < hc) { const up = hc - 0.45 * b - y, rs = rs0 * (1 + 2.4 * Math.exp(-y * 7) + 1.3 * Math.exp(-(up > 0 ? up : 0) * 6)); Fs = 1 - ax / rs; }
+            let Fd = -9; if (ax < sp) { const e = ax / sp, hd = hd0 * (1 - e * e) + 0.012; Fd = 1 - y / hd; }
+            F = Fc > Fs ? Fc : Fs; if (Fd > F) F = Fd;
+            if (F > -0.75) {
+              // turbulence: streaming upwards in the stem and on the axis, rolling over around the cap's ring core
+              const wy = sm((y - (hc - b * 0.9)) / (b * 0.5)), wp = wy * sm(ax / (0.3 * a));
+              let n = 0, n2 = 0;
+              if (wp < 0.999) { n = fbm(x * 5.2 + 40, y * 5.2 - t * 0.85, 64); n2 = vn(x * 11 + 9, y * 11 - t * 1.5, 64); }
+              if (wp > 0.001) { const rx = ax - 0.5 * a, ry = y - cyr, th = Math.atan2(ry, rx), rho = Math.sqrt(rx * rx + ry * ry);
+                const np = fbm(rho * 7 + (x < 0 ? 0 : 23), (th + t * 0.42) * K + 64, 8), np2 = vn(rho * 15 + (x < 0 ? 3 : 31), (th + t * 0.6) * K * 2 + 64, 16);
+                n = n * (1 - wp) + np * wp; n2 = n2 * (1 - wp) + np2 * wp; }
+              const amp = Fc >= F ? 0.3 : Fd >= F ? 0.4 : 0.22;
+              F += n * amp;
+              if (F > 0) { inCloud = true;
+                // light: from the upper left, darker under the cap, glowing from inside while the fireball is hot
+                const core = Math.exp(-qc * qc * 1.6) + (y < hc ? 0.5 * Math.exp(-(ax * ax) / (rs0 * rs0 * 2.2)) : 0);
+                lit = 0.46 + 0.3 * n + 0.2 * (n2 - 0.5) + 0.22 * (dy > 0 ? dy / b : dy / (b * 2.2)) - 0.22 * (x / (a + 0.2)) + 1.35 * heat * core;
+                if (F < 0.09) lit -= 0.16; // darker rim: the silhouette reads against the glow
+              }
+            }
+          }
+          if (inCloud) { const v = 2.6 + lit * 6.6; idx = v < 2 ? 2 : v > 8 ? 8 : v | 0; }
+          else { // sky: flat bands of glow around the fireball, a lighter band over the horizon
+            const ddx = x, ddy = (y - hc * 0.85) * 1.15, d = Math.sqrt(ddx * ddx + ddy * ddy);
+            const v = skyI * Math.exp(-d * 1.25) * 3.4 + 1.5 * Math.exp(-y * 3.2) + 0.25 * vn(x * 1.3 + 7, y * 1.3 + t * 0.05, 64);
+            idx = v < 0 ? 0 : v > 6 ? 6 : v | 0;
+          }
+        }
+        px[row + i] = PAL[idx];
+      }
     }
-    g.restore();
-    // highlight band on the cap's upper left
-    S.ink(g, S.path().arc(CX - Rx * 0.1, capY + Ry * 0.2, Ry * 1.25, 3.5, 4.3, 14).pts, 2, 6, { color: S.pal.hot });
-    g.restore();
   }
 
   CradleFace.defineState("atomic", {
-    fade: 14,
+    fade: 3.5,
     pose: { glance: 0, lipSync: 0.3 },
     update(c) {
       const m = c.mem, on = c.state === "atomic";
@@ -85,15 +89,15 @@
       return {};
     },
     screen(g, w, c) {
-      const S = c.style, age = c.t - (c.mem.t0 == null ? c.t : c.mem.t0), tr = g.getTransform(), K = Math.hypot(tr.a, tr.b);
-      const bw = Math.ceil(W * K), bh = Math.ceil(H * K);
-      if (!buf || buf.width !== bw || buf.height !== bh) { buf = document.createElement("canvas"); buf.width = bw; buf.height = bh; }
-      const q = buf.getContext("2d"); q.setTransform(K, 0, 0, K, 0, 0); q.lineJoin = q.lineCap = "round"; q.globalAlpha = 1;
-      scene(q, S, c.t, age);
+      const age = c.t - (c.mem.t0 == null ? c.t : c.mem.t0);
+      if (!low) { low = document.createElement("canvas"); low.width = LW; low.height = LH; img = low.getContext("2d").createImageData(LW, LH); px = new Uint32Array(img.data.buffer); px.fill(PAL[0]); }
+      c.mem.fr = (c.mem.fr || 0) + 1; if (c.mem.fr % 2 === 1) { render(c.t, age); low.getContext("2d").putImageData(img, 0, 0); } // the field is recomputed every other frame
+      const shake = 6 * Math.exp(-age * 0.9) * Math.sin(c.t * 41);
       g.beginPath(); g.rect(0, TOP, W, BOT - TOP); g.clip();
-      g.globalAlpha = sm(Math.min(1, w * 1.25)); g.drawImage(buf, 0, 0, W, H);
+      g.imageSmoothingEnabled = true; g.imageSmoothingQuality = "high";
+      g.globalAlpha = sm(Math.min(1, w * 1.25)); g.drawImage(low, shake - 8, shake * 0.6 - 6, LW * SC + 16, LH * SC + 12);
       const fl = bump(age, 0.06, 0.1, 0.9) * Math.min(1, w * 14); // the flash that hides the swap
-      if (fl > 0.01) { g.globalAlpha = fl; g.fillStyle = S.pal.hot; g.fillRect(0, TOP, W, BOT - TOP); }
+      if (fl > 0.01) { g.globalAlpha = fl; g.fillStyle = c.style.pal.hot; g.fillRect(0, TOP, W, BOT - TOP); }
     },
   });
 })();
