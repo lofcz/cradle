@@ -35,7 +35,8 @@ async function lobby(page: Page, o: Parameters<typeof joinMeet>[0], close: () =>
     if (await visible(nameBox) && !(await nameBox.inputValue().catch(() => ""))) await nameBox.fill(o.name);
     const camOff = page.locator('[aria-label*="Turn off camera" i]').first(); if (await visible(camOff)) await camOff.click().catch(() => {});
     const micOn = page.locator('[aria-label*="Turn on microphone" i]').first(); if (await visible(micOn)) await micOn.click().catch(() => {});
-    const join = btn(/^(Ask to join|Join now|Join anyway|Switch here)$/i);
+    // never "Switch here": with the owner's account that would move the owner's own session to the bot
+    const join = btn(/^(Ask to join|Join now|Join anyway|Join here too)$/i);
     if (await visible(join)) { await join.click(); asked = true; o.log("join: asked to join"); break; }
     await Bun.sleep(500);
   }

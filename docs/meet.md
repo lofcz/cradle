@@ -65,7 +65,8 @@ State: `~/.cache/gchat/meet/<code>/` holds `state.json` (pid, control port, stat
 
 ## Joining
 
-- Default: an anonymous guest with `botName`. Someone in the meeting must admit it (it waits 10 min). If the meeting's access is restricted to the organization, guests can't even knock. Then use a signed-in profile: `--profile ~/.cache/gchat/meet-profile` (or `meet.join.signedInProfile`). Sign that Chromium profile into a Google account once, by running with `meet.join.headless: false`. The bot then shows that account's name.
+- Default: an anonymous guest with `botName`. It clicks "Continue as guest", enters the name and asks to join; someone must admit it (it waits 10 min). Meetings closed to guests (Workspace "trusted"/restricted access) refuse a guest at once with "You can't join this video call".
+- For those, use a signed-in profile: run `gchat-meet login` once, sign in, and close the window. That saves `meet.join.signedInProfile`. Each meeting joins with a fresh copy of the profile, because Chromium locks a profile to one process, and the bot shows that account's name. It clicks "Join now", "Ask to join" or "Join here too", never "Switch here", which would move the account owner's own session.
 - It leaves when the call ends, when it is removed, after `leaveWhenAloneMin` alone, or on `gchat-meet leave`. The monitor gets `{type:"meet", event:"left", transcript}`.
 
 ## Providers

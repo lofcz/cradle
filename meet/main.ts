@@ -5,6 +5,7 @@
 //   gchat-meet say <code> <text|->        speak in the meeting (queued; waits for a pause; a human talking over it stops it)
 //   gchat-meet chat <code> <text>         post into the meeting chat
 //   gchat-meet transcript <code> [-n 50]  recent transcript
+//   gchat-meet login                      sign the bot's browser profile into Google once (needed for meetings closed to guests)
 //   gchat-meet leave <code> | list | selftest
 import { mkdirSync, writeFileSync, readFileSync, appendFileSync, readdirSync, existsSync, realpathSync } from "node:fs";
 import { join } from "node:path";
@@ -43,6 +44,20 @@ if (cmd === "chat") { const code = codeOf(args.shift()!); console.log(await ctl(
 if (cmd === "leave") { const code = codeOf(args.shift()!); console.log(await ctl(code, "/leave", {})); process.exit(0); }
 if (cmd === "transcript") { const code = codeOf(args.shift()!); const n = +(flag("n", "50")!); const f = join(STATE, code, "transcript.jsonl"); const lines = existsSync(f) ? readFileSync(f, "utf8").trim().split("\n").slice(-n) : []; for (const l of lines) { try { const t = JSON.parse(l); console.log(new Date(t.at).toLocaleTimeString("cs-CZ") + " " + t.speaker + ": " + t.text); } catch {} } process.exit(0); }
 if (cmd === "list") { for (const c of existsSync(STATE) ? readdirSync(STATE) : []) { try { const s = JSON.parse(readFileSync(join(STATE, c, "state.json"), "utf8")); let alive = false; try { process.kill(s.pid, 0); alive = true; } catch {} console.log(c + "  " + (alive ? s.status ?? "running" : "ended") + "  monitor=" + (s.monitor ?? "-") + "  " + s.url); } catch {} } process.exit(0); }
+if (cmd === "login") {
+  // the bot's persistent profile, opened on the real display so a human can sign in (2FA etc.); config points joins at it
+  const cfg0 = loadConfig(); const prof = cfg0.join.signedInProfile ?? join(HOME, ".cache/gchat/meet-profile");
+  const { chromium } = await import("playwright-core");
+  const ctx = await chromium.launchPersistentContext(prof, { headless: false, args: ["--disable-blink-features=AutomationControlled", "--lang=en-US"], viewport: null });
+  const page = ctx.pages()[0] ?? await ctx.newPage();
+  await page.goto("https://accounts.google.com/");
+  console.log("Sign in in the window that opened, then close it. Profile: " + prof);
+  await new Promise<void>((ok) => ctx.on("close", () => ok()));
+  const cfgPath = join(CONF, "config.json"); const c = JSON.parse(readFileSync(cfgPath, "utf8"));
+  c.meet = { ...(c.meet ?? {}), join: { ...(c.meet?.join ?? {}), signedInProfile: prof } }; writeFileSync(cfgPath, JSON.stringify(c, null, 1));
+  console.log("Saved: meetings now join with this profile (meet.join.signedInProfile).");
+  process.exit(0);
+}
 if (cmd === "selftest") { await (await import("./selftest")).selftest(args.join(" ") || undefined); process.exit(0); }
 if (cmd !== "run") { console.log(readFileSync(self, "utf8").split("\n").slice(0, 9).filter((l) => l.startsWith("//")).map((l) => l.slice(3)).join("\n")); process.exit(cmd ? 1 : 0); }
 
@@ -175,7 +190,10 @@ async function end(why: string) {
 process.on("SIGTERM", () => end("stopped"));
 try {
   const { joinMeet } = await import("./bot");
-  bot = await joinMeet({ onSpeaker, shotOnFail: join(dir, "join-failed-" + new Date().toISOString().slice(11, 19).replace(/:/g, "") + ".png"), url, name: botName, profileDir: profile, headless: cfg.join.headless === true, log, onAudio: (pcm) => stt.write(pcm) });
+  // each meeting works on its own copy of the signed-in profile (Chromium locks a profile to one process)
+  let profileDir = profile;
+  if (profile && existsSync(profile)) { profileDir = join(dir, "profile"); Bun.spawnSync(["rm", "-rf", profileDir]); Bun.spawnSync(["cp", "-a", profile, profileDir]); for (const f of ["SingletonLock", "SingletonCookie", "SingletonSocket"]) Bun.spawnSync(["rm", "-f", join(profileDir, f)]); }
+  bot = await joinMeet({ onSpeaker, shotOnFail: join(dir, "join-failed-" + new Date().toISOString().slice(11, 19).replace(/:/g, "") + ".png"), url, name: botName, profileDir, headless: cfg.join.headless === true, log, onAudio: (pcm) => stt.write(pcm) });
 } catch (e: any) {
   state.status = "failed"; state.error = String(e?.message ?? e); saveState(); log(state.error);
   try { const { chromium } = await import("playwright-core"); } catch {}
