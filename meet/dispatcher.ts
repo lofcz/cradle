@@ -4,7 +4,7 @@
 // and reuses the session's cached context. ANTHROPIC_API_KEY is removed from its environment so the CLI's own login is used.
 import type { MeetConfig } from "./config";
 
-export type Turn = { speaker: string; text: string; at: number; ai?: boolean };
+export type Turn = { speaker: string; text: string; at: number; ai?: boolean; label?: string };
 export type Decision = { action: "none" | "say" | "task"; say: string; task: string; reason: string; ms?: number; stale?: boolean };
 
 const SCHEMA = {
@@ -29,7 +29,7 @@ export function makeDispatcher(cfg: MeetConfig, rules: () => string, log: (...a:
     "- say: the AI was addressed and a short spoken answer (one or two sentences) fully handles it right now with what is in the conversation: a greeting, a confirmation, a simple factual answer from what was said, a clarifying question.",
     "- task: the AI was asked to do, find, check, build, look up, summarize or answer something that needs tools, files, the internet or real thought. Put a short spoken acknowledgement in say (for example that it is on it) and a self-contained task description in task.",
     "Never interrupt or talk over people. Never repeat what the AI already said. Address people by name when you know it. Spoken style: no lists, no markdown, no URLs, short sentences, the meeting's language (default " + cfg.language + ").",
-    "Speakers are labelled by diarization (S1, S2, ...); infer names from the conversation where you can.",
+    "Speakers are named from Meet's own captions where possible; unnamed ones keep a diarization label (S1, S2, ...): infer who they are from the conversation where you can.",
     "",
     "Standing rules from the user (apply them):",
     rules().slice(0, 6000),
@@ -68,7 +68,8 @@ export function makeDispatcher(cfg: MeetConfig, rules: () => string, log: (...a:
   let chain: Promise<any> = Promise.resolve(), generation = 0;
   const warm = () => (chain = chain.then(() => start([])).catch((e) => log("dispatcher", String(e))));
   // decide on everything not yet sent; a newer call makes older results stale
-  function decide(transcript: Turn[]): Promise<Decision> {
+  let lastRoster = "";
+  function decide(transcript: Turn[], participants: string[] = []): Promise<Decision> {
     const my = ++generation;
     const run = async (): Promise<Decision> => {
       if (!proc || rulesAt !== system() || decisions >= 80) await start(transcript.slice(Math.max(0, transcript.length - cfg.dispatcher.maxContextTurns), Math.max(0, transcript.length - 1)));
@@ -76,7 +77,8 @@ export function makeDispatcher(cfg: MeetConfig, rules: () => string, log: (...a:
       const fresh = transcript.slice(sent); if (!fresh.length) return { action: "none", say: "", task: "", reason: "nothing new" };
       sent = transcript.length; decisions++;
       const t0 = Date.now();
-      const r = await ask("New turns:\n" + fmt(fresh));
+      const ros = participants.join(", "); const head = ros && ros !== lastRoster ? "Participants now: " + ros + "\n" : ""; lastRoster = ros || lastRoster;
+      const r = await ask(head + "New turns:\n" + fmt(fresh));
       if (!r) throw new Error("dispatcher session ended");
       const d: Decision = r.structured_output ?? JSON.parse(String(r.result ?? "{}").match(/\{[\s\S]*\}/)?.[0] ?? "{}");
       d.ms = Date.now() - t0; d.stale = my !== generation;

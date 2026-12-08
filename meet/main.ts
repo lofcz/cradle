@@ -68,14 +68,35 @@ const tts = openTts(cfg.tts, env);
 const transcript: Turn[] = [];
 const addTurn = (t: Turn) => { transcript.push(t); if (transcript.length > 500) transcript.splice(0, 100); appendFileSync(TRANSCRIPT, JSON.stringify(t) + "\n"); };
 
+// ---- who speaks: caption events (name, wall time) vote diarization labels onto names
+const said: { t: number; name: string }[] = [];             // caption growth events
+const votes: Record<string, Record<string, number>> = {};   // label -> name -> votes
+let roster: { id: string; name: string }[] = [];
+const ME = /^(you|vy|ty)$/i;
+function onSpeaker(e: { kind: string; name: string }) {
+  if (e.kind !== "caption" || !e.name || ME.test(e.name) || e.name === botName) return;
+  said.push({ t: Date.now(), name: e.name }); if (said.length > 2000) said.splice(0, 500);
+}
+function nameFor(label: string, from: number, to: number): string | undefined {
+  const tally: Record<string, number> = {};
+  for (const s of said) if (s.t >= from - 1500 && s.t <= to + 2500) tally[s.name] = (tally[s.name] ?? 0) + 1;
+  const best = Object.entries(tally).sort((a, b) => b[1] - a[1])[0];
+  if (best && best[1] >= 2) { (votes[label] ??= {})[best[0]] = (votes[label][best[0]] ?? 0) + best[1]; return best[0]; }
+  const remembered = Object.entries(votes[label] ?? {}).sort((a, b) => b[1] - a[1])[0];
+  if (remembered && remembered[1] >= 3) return remembered[0];
+  const others = roster.filter((p) => p.name !== botName && !ME.test(p.name));
+  if (others.length === 1) return others[0].name;              // one-to-one call
+  return undefined;
+}
+
 // ---- hearing
 let humanUntil = 0;            // someone is talking until about this time
-let open: Word[] = [];         // settled words of the turn in progress
+let open: (Word & { t: number })[] = [];  // settled words of the turn in progress, with wall-clock arrival
 let speaking: AbortController | null = null, speakingText = "";
 const label = (s?: string) => (s ? "S" + s : "?");
 const stt = await openStt(cfg.stt, env, {
   words(settled, tentative) {
-    open.push(...settled);
+    const now = Date.now(); open.push(...settled.map((w) => ({ ...w, t: now })));
     const heard = [...settled, ...tentative].map((w) => w.text).join(" ");
     if (heard.trim()) humanUntil = Date.now() + 600;
     // barge-in: a human starts talking over the AI -> stop it
@@ -83,9 +104,10 @@ const stt = await openStt(cfg.stt, env, {
   },
   endpoint() {
     if (!open.length) return;
-    const runs: Turn[] = [];
-    for (const w of open) { const sp = label(w.speaker); const last = runs[runs.length - 1]; if (last && last.speaker === sp) last.text += " " + w.text; else runs.push({ speaker: sp, text: w.text, at: Date.now() }); }
+    const runs: (Turn & { label: string; from: number; to: number })[] = [];
+    for (const w of open) { const sp = label(w.speaker); const last = runs[runs.length - 1]; if (last && last.label === sp) { last.text += " " + w.text; last.to = w.t; } else runs.push({ speaker: sp, label: sp, text: w.text, at: w.t, from: w.t, to: w.t }); }
     open = [];
+    for (const r of runs) { const n = nameFor(r.label, r.from, r.to); if (n) r.speaker = n; delete (r as any).from; delete (r as any).to; }
     for (const t of runs) { addTurn(t); log("heard", t.speaker + ":", t.text); }
     dispatch();
   },
@@ -95,7 +117,7 @@ const stt = await openStt(cfg.stt, env, {
 // ---- deciding (latest turn wins; an older decision in flight is dropped)
 async function dispatch() {
   try {
-    const d = await dispatcher.decide(transcript);
+    const d = await dispatcher.decide(transcript, roster.map((p) => p.name));
     if (d.stale) { log("decide", d.action, "(stale, newer turns pending)"); if (d.action !== "task") return; }
     log("decide", d.action, (d as any).ms + "ms", d.reason);
     if (d.action === "none") return;
@@ -153,7 +175,7 @@ async function end(why: string) {
 process.on("SIGTERM", () => end("stopped"));
 try {
   const { joinMeet } = await import("./bot");
-  bot = await joinMeet({ shotOnFail: join(dir, "join-failed.png"), url, name: botName, profileDir: profile, headless: cfg.join.headless === true, log, onAudio: (pcm) => stt.write(pcm) });
+  bot = await joinMeet({ onSpeaker, shotOnFail: join(dir, "join-failed.png"), url, name: botName, profileDir: profile, headless: cfg.join.headless === true, log, onAudio: (pcm) => stt.write(pcm) });
 } catch (e: any) {
   state.status = "failed"; state.error = String(e?.message ?? e); saveState(); log(state.error);
   try { const { chromium } = await import("playwright-core"); } catch {}
@@ -161,6 +183,10 @@ try {
   process.exit(1);
 }
 state.status = "in-call"; saveState();
+// roster + speaking-indicator diagnostics (to learn Meet's tile markup during live tests)
+const DIAG = join(dir, "diag.jsonl");
+setInterval(async () => { if (!bot) return; roster = await bot.roster(); state.roster = roster; saveState(); }, 5000);
+setInterval(async () => { if (!bot || Date.now() > humanUntil) return; appendFileSync(DIAG, JSON.stringify({ t: Date.now(), tiles: await bot.diag() }) + "\n"); }, 1000);
 // alone or dropped -> leave
 let aloneSince = 0;
 setInterval(async () => {

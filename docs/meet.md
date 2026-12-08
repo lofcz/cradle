@@ -69,9 +69,19 @@ Add a provider by implementing `Stt` in `meet/stt.ts` or `Tts` in `meet/tts.ts` 
 - It speaks only into a pause (`speech.silenceBeforeSpeakMs`, default 700 ms after the last heard word), gives up on a line after 30 s of continuous talk, and stops when talked over.
 - `say` covers short replies; anything needing tools goes to the monitor session as `task`. The session is told to answer out loud briefly and to put links in the meeting chat.
 
+## Who is speaking
+
+Google publishes no speaking events. Workspace Events for Meet cover only conference started/ended, participant joined/left and generated recording/transcript files. Inside the call, the bot names speakers like this:
+1. **Meet's live captions** are turned on after joining. Meet attributes each caption line to a participant itself. `page.js` watches the captions region (`role=region`, aria-label containing "caption") and reports `{name, text}` whenever a line grows; that is the speaker timeline.
+2. **Votes.** When a turn ends, each diarization label's words (wall-clock arrival) are matched against caption events from 1.5 s before to 2.5 s after the run. A name with at least 2 events wins and earns votes for that label, and a label with at least 3 votes keeps its name when captions are missing.
+3. **One-to-one calls.** With exactly one other person in the roster (`data-participant-id` tiles), that person is the speaker.
+4. The roster is passed to the dispatcher ("Participants now: …") whenever it changes.
+
+While someone speaks, `~/.cache/gchat/meet/<code>/diag.jsonl` records the participant tiles' markup once per second, to find Meet's active-speaker indicator, a faster signal than captions. It is not used yet.
+
 ## Known limits
 
-- Speakers are diarization labels (S1, S2), not names. Mapping them to Meet participant names (DOM active-speaker or caption names) is not built.
+- Naming relies on Meet captions (class-independent selectors: role, aria-label, text lines) and is unverified until a live test. Caption text in a language Meet doesn't caption well is irrelevant; only the name and timing are used.
 - Meet mixes remote audio server-side into a few streams. The bot mixes those to mono, so overlapping speech is harder for diarization.
 - The Meet UI selectors (lobby buttons, chat box, participant count) were written against the English UI, `--lang=en-US`. The lobby path is verified only up to "Check your meeting code"; admission, speaking, chat and the participant count are unverified until a live test.
 - Dispatcher latency (about 1 s, about 2.5 s for a task) comes on top of the STT endpoint (about 0.5 s) and TTS first audio (about 0.25 s).

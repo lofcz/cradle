@@ -49,6 +49,34 @@
     live.push(s); s.onended = () => { live = live.filter((x) => x !== s); };
     return Math.round((head - ctx.currentTime) * 1000);
   };
+  // ---- who speaks: Meet's own captions (name + growing text) and a roster from participant tiles
+  const capSeen = new Map(); let capTimer = 0;
+  const scanCaptions = () => {
+    capTimer = 0;
+    const region = [...document.querySelectorAll('[role="region"]')].find((r) => /caption/i.test(r.getAttribute("aria-label") || ""));
+    if (!region || !window.__cradleSpeaker) return;
+    for (const block of region.children) {
+      const lines = (block.innerText || "").split("\n").map((s) => s.trim()).filter(Boolean);
+      if (lines.length < 2) continue;
+      const name = lines[0], text = lines.slice(1).join(" ");
+      const key = block; const prev = capSeen.get(key) || "";
+      if (text !== prev) { capSeen.set(key, text); window.__cradleSpeaker(JSON.stringify({ kind: "caption", name, text: text.slice(-200) })); }
+    }
+  };
+  new MutationObserver(() => { if (!capTimer) capTimer = setTimeout(scanCaptions, 150); }).observe(document, { subtree: true, childList: true, characterData: true });
+  window.__cradleRoster = () => {
+    const seen = new Map();
+    for (const el of document.querySelectorAll("[data-participant-id]")) {
+      const id = el.getAttribute("data-participant-id"); const name = (el.innerText || "").split("\n").map((s) => s.trim()).filter(Boolean)[0];
+      if (id && name && !seen.has(id)) seen.set(id, name);
+    }
+    return [...seen.entries()].map(([id, name]) => ({ id, name }));
+  };
+  // diagnostics for finding Meet's speaking indicator: per tile, the class lists of its descendants
+  window.__cradleDiag = () => [...document.querySelectorAll("[data-participant-id]")].slice(0, 12).map((el) => ({
+    id: el.getAttribute("data-participant-id"), name: (el.innerText || "").split("\n")[0],
+    classes: [...el.querySelectorAll("*")].slice(0, 80).map((d) => (d.getAttribute("class") || "") + (d.getAttribute("data-audio-level") ? "|lvl=" + d.getAttribute("data-audio-level") : "")).join(" ; "),
+  }));
   window.__cradleStop = () => { for (const s of live) { try { s.stop(); } catch (e) {} } live = []; head = 0; };
   window.__cradlePlaying = () => ctx ? Math.max(0, Math.round((head - ctx.currentTime) * 1000)) : 0;
 })();

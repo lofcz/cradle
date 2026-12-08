@@ -3,11 +3,11 @@ import { chromium, type Browser, type Page } from "playwright-core";
 import { readFileSync, mkdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 
-export type Bot = { page: Page; close(): Promise<void>; play(pcm24: Uint8Array): Promise<number>; stop(): Promise<void>; playingMs(): Promise<number>; chat(text: string): Promise<void>; leave(): Promise<void>; inCall(): Promise<boolean>; participants(): Promise<number>; shot(path: string): Promise<void> };
+export type Bot = { roster(): Promise<{ id: string; name: string }[]>; diag(): Promise<any>; page: Page; close(): Promise<void>; play(pcm24: Uint8Array): Promise<number>; stop(): Promise<void>; playingMs(): Promise<number>; chat(text: string): Promise<void>; leave(): Promise<void>; inCall(): Promise<boolean>; participants(): Promise<number>; shot(path: string): Promise<void> };
 
 const PAGE_JS = readFileSync(join(dirname(new URL(import.meta.url).pathname), "page.js"), "utf8");
 
-export async function joinMeet(o: { shotOnFail?: string; url: string; name: string; profileDir?: string; headless: boolean; onAudio(pcm16: Uint8Array): void; log(...a: any[]): void; admitTimeoutMs?: number }): Promise<Bot> {
+export async function joinMeet(o: { onSpeaker?(e: { kind: string; name: string; text?: string }): void; shotOnFail?: string; url: string; name: string; profileDir?: string; headless: boolean; onAudio(pcm16: Uint8Array): void; log(...a: any[]): void; admitTimeoutMs?: number }): Promise<Bot> {
   const args = ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", "--autoplay-policy=no-user-gesture-required", "--lang=en-US", "--disable-blink-features=AutomationControlled", "--no-default-browser-check", "--disable-features=Translate"];
   const ctxOpts = { locale: "en-US", permissions: ["microphone", "camera"], viewport: { width: 1280, height: 800 }, userAgent: undefined as string | undefined };
   let ctx: any, close: () => Promise<void>;
@@ -15,6 +15,7 @@ export async function joinMeet(o: { shotOnFail?: string; url: string; name: stri
   else { const browser: Browser = await chromium.launch({ headless: o.headless, args }); ctx = await browser.newContext(ctxOpts); close = () => browser.close(); }
   await ctx.grantPermissions(["microphone", "camera"], { origin: "https://meet.google.com" });
   await ctx.exposeBinding("__cradleAudio", (_s, b64: string) => o.onAudio(Uint8Array.from(Buffer.from(b64, "base64"))));
+  await ctx.exposeBinding("__cradleSpeaker", (_s, j: string) => { try { o.onSpeaker?.(JSON.parse(j)); } catch {} });
   await ctx.addInitScript(PAGE_JS);
   const page = ctx.pages()[0] ?? await ctx.newPage();
   try { return await lobby(page, o, close); } catch (e) { if (o.shotOnFail) await page.screenshot({ path: o.shotOnFail }).catch(() => {}); await close().catch(() => {}); throw e; }
@@ -47,11 +48,15 @@ async function lobby(page: Page, o: Parameters<typeof joinMeet>[0], close: () =>
     await Bun.sleep(1000);
   }
   o.log("join: in the call");
+  // captions carry Meet's own speaker attribution
+  for (let i = 0; i < 10; i++) { const on = page.locator('[aria-label*="Turn on captions" i]').first(); if (await visible(on)) { await on.click().catch(() => {}); o.log("captions on"); break; } if (await visible(page.locator('[aria-label*="Turn off captions" i]').first())) break; await Bun.sleep(1000); }
   const micOn = page.locator('[aria-label*="Turn on microphone" i]').first(); if (await visible(micOn)) await micOn.click().catch(() => {});
   return {
     page, close: () => close().catch(() => {}),
     play: (pcm) => page.evaluate((b) => (window as any).__cradlePlay(b), Buffer.from(pcm).toString("base64")),
     stop: () => page.evaluate(() => (window as any).__cradleStop()),
+    roster: () => page.evaluate(() => (window as any).__cradleRoster()).catch(() => []),
+    diag: () => page.evaluate(() => (window as any).__cradleDiag()).catch(() => []),
     playingMs: () => page.evaluate(() => (window as any).__cradlePlaying()).catch(() => 0),
     inCall,
     async participants() {
