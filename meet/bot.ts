@@ -25,7 +25,7 @@ async function lobby(page: Page, o: Parameters<typeof joinMeet>[0], close: () =>
   await page.goto(o.url, { waitUntil: "domcontentloaded" });
   const btn = (re: RegExp) => page.getByRole("button", { name: re }).first();
   const visible = async (l: any) => { try { return await l.isVisible({ timeout: 200 }); } catch { return false; } };
-  const deadline = Date.now() + 90_000; let asked = false, titled = false;
+  const deadline = Date.now() + 90_000; let asked = false, titled = false, lastLabels = "";
   while (!asked) {
     if (!titled) { const t = (await page.title().catch(() => "")).replace(/^Meet\s*[-–]\s*/i, "").trim(); if (t && !/^(Meet|Google Meet)$/i.test(t) && !/[a-z]{3}-[a-z]{4}-[a-z]{3}/.test(t)) { titled = true; o.onTitle?.(t); } }
     if (Date.now() > deadline) throw new Error("join: lobby not reached (see screenshot)");
@@ -38,6 +38,9 @@ async function lobby(page: Page, o: Parameters<typeof joinMeet>[0], close: () =>
     const micOn = page.locator('[aria-label*="Turn on microphone" i]').first(); if (await visible(micOn)) await micOn.click().catch(() => {});
     // never "Switch here": with the owner's account that would move the owner's own session to the bot
     const join = btn(/^(Ask to join|Join now|Join anyway|Join here too)$/i);
+    // diagnostics: the lobby's visible buttons, logged when they change
+    const labels = (await page.evaluate(() => [...document.querySelectorAll("button,[role=button]")].filter((b: any) => b.offsetParent).map((b: any) => (b.innerText || b.getAttribute("aria-label") || "").trim().replace(/\s+/g, " ")).filter(Boolean).slice(0, 25).join(" | ")).catch(() => "")) as string;
+    if (labels !== lastLabels) { lastLabels = labels; o.log("lobby buttons: " + labels.slice(0, 400)); }
     if (await visible(join) && await join.isEnabled().catch(() => false)) { const label = (await join.textContent().catch(() => "")) ?? ""; await join.click({ timeout: 3000 }).catch(() => {}); asked = true; o.log("join: clicked " + label.trim()); break; }
     await Bun.sleep(500);
   }
