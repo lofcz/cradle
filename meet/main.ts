@@ -193,7 +193,7 @@ try {
   // each meeting works on its own copy of the signed-in profile (Chromium locks a profile to one process)
   let profileDir = profile;
   if (profile && existsSync(profile)) { profileDir = join(dir, "profile"); Bun.spawnSync(["rm", "-rf", profileDir]); Bun.spawnSync(["cp", "-a", profile, profileDir]); for (const f of ["SingletonLock", "SingletonCookie", "SingletonSocket"]) Bun.spawnSync(["rm", "-f", join(profileDir, f)]); }
-  bot = await joinMeet({ onSpeaker, shotOnFail: join(dir, "join-failed-" + new Date().toISOString().slice(11, 19).replace(/:/g, "") + ".png"), url, name: botName, profileDir, headless: cfg.join.headless === true, log, onAudio: (pcm) => stt.write(pcm) });
+  bot = await joinMeet({ onTitle: (t) => { state.title = t; saveState(); log("meeting title:", t); }, onSpeaker, shotOnFail: join(dir, "join-failed-" + new Date().toISOString().slice(11, 19).replace(/:/g, "") + ".png"), url, name: botName, profileDir, headless: cfg.join.headless === true, log, onAudio: (pcm) => stt.write(pcm) });
 } catch (e: any) {
   state.status = "failed"; state.error = String(e?.message ?? e); saveState(); log(state.error);
   try { const { chromium } = await import("playwright-core"); } catch {}

@@ -246,6 +246,11 @@ async function openCommand(m: Mon): Promise<string> {
     if (!m.session) { const id = await startSession(m, brief(m)); setSession(m.name, id); }
     return "tail -n 300 -F " + sq(logOf(m.name));
   }
+  if (a === "claude" && m.kind === "meet") {
+    if (m.session) return "claude --resume " + sq(m.session) + " " + sq("Continue as the agent of this meeting; re-arm your waiter (gchat-hub wait " + m.name + ") if it is not running.");
+    const id = crypto.randomUUID(); setSession(m.name, id); R(m.name).rulesSeen = rulesHash(m.name); persist();
+    return "claude --session-id " + sq(id) + " -n " + sq(consoleName(m)) + " " + sq(brief(m));
+  }
   if (a === "claude") {
     const prompt = sq("You are the gchat monitor \"" + m.name + "\". Run gchat-hub brief " + m.name + " now and follow it; replace any older chat-watching setup you had (stop old wait-*.ts or gchat watch background tasks).");
     if (m.session) return "claude --resume " + sq(m.session) + " " + prompt;
@@ -453,10 +458,14 @@ function meetBrief(m: Mon) {
 
 // ---- meetings: an ad-hoc monitor per Meet, created by POST /meets (widget, Chrome extension) and removed after it ends
 const MEET_STATE = join(HOME, ".cache/gchat/meet");
+// meetings work in their own folder: Claude Code never remembers workspace trust for $HOME, so a fixed folder is trusted once
+const MEET_CWD = join(HOME, "meet"); mkdirSync(MEET_CWD, { recursive: true });
+const meetTitle = (m: Mon): string | undefined => readJson(join(MEET_STATE, m.meeting!, "state.json"), {}).title;
+const consoleName = (m: Mon) => "📹 " + (meetTitle(m) ?? m.meeting);
 const meetCode = (s: string) => /([a-z]{3}-[a-z]{4}-[a-z]{3})/.exec(s)?.[1];
 function openTerminal(m: Mon) {
   openCommand(m).then((cmd) => {
-    Bun.spawn(["systemd-run", "--user", "--collect", "--quiet", "konsole", ...(m.cwd ? ["--workdir", m.cwd] : []), "-p", "tabtitle=gchat " + m.name, "-e", "bash", "-lc", cmd + "; exec bash"], { env: CLI_ENV, stdout: "ignore", stderr: "ignore" });
+    Bun.spawn(["systemd-run", "--user", "--collect", "--quiet", "konsole", ...(m.cwd ? ["--workdir", m.cwd] : []), "-p", "tabtitle=" + (m.kind === "meet" ? consoleName(m) : "gchat " + m.name), "-e", "bash", "-lc", cmd + "; exec bash"], { env: CLI_ENV, stdout: "ignore", stderr: "ignore" });
   }).catch((e) => log("open", m.name, String(e)));
 }
 function removeMonitor(m: Mon, why: string) {
@@ -474,12 +483,17 @@ async function startMeeting(url: string, o: { agent?: Agent; cwd?: string }) {
   if (m && !m.ended) return { monitor: m, existing: true };
   if (m) removeMonitor(m, "rejoining");
   const agent: Agent | undefined = o.agent ?? CFG.meet?.agent;
-  m = { headless: true, kind: "meet", meeting: c, url: "https://meet.google.com/" + c, name, space: "meet:" + c, agent, cwd: o.cwd ?? CFG.meet?.cwd ?? HOME, triage: false, created: new Date().toISOString() };
+  // console (default): an interactive claude in a visible Konsole you can watch and steer; headless: meet.console=false
+  const consoleMode = (agent ?? (AGENTS.includes(CFG.defaultAgent) ? CFG.defaultAgent : "claude")) === "claude" && CFG.meet?.console !== false;
+  m = { headless: !consoleMode, kind: "meet", meeting: c, url: "https://meet.google.com/" + c, name, space: "meet:" + c, agent, cwd: o.cwd ?? CFG.meet?.cwd ?? MEET_CWD, triage: false, created: new Date().toISOString() };
   mons = [...mons, m]; saveMons();
   const j = await run(["gchat-meet", "join", m.url!, "--monitor", name], { timeoutMs: 20_000 });
   if (j.code !== 0) { removeMonitor(m, "join failed"); throw fail("gchat-meet join", j); }
-  // the agent session starts now (headless, no terminal, no trust prompt), so the first task does not wait for it
-  const mm = m; startSession(mm, brief(mm)).then((id) => setSession(mm.name, id)).catch((e) => log("meet session", mm.name, String(e)));
+  const mm = m;
+  if (consoleMode) {
+    // wait briefly for the bot to read the meeting's title, so the console is named after it
+    (async () => { for (let i = 0; i < 20 && !meetTitle(mm); i++) await Bun.sleep(500); openTerminal(mm); })();
+  } else startSession(mm, brief(mm)).then((id) => setSession(mm.name, id)).catch((e) => log("meet session", mm.name, String(e)));   // headless: starts now, no terminal
   return { monitor: m, existing: false };
 }
 function meetings() {

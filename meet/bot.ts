@@ -7,7 +7,7 @@ export type Bot = { roster(): Promise<{ id: string; name: string }[]>; diag(): P
 
 const PAGE_JS = readFileSync(join(dirname(new URL(import.meta.url).pathname), "page.js"), "utf8");
 
-export async function joinMeet(o: { onSpeaker?(e: { kind: string; name: string; text?: string }): void; shotOnFail?: string; url: string; name: string; profileDir?: string; headless: boolean; onAudio(pcm16: Uint8Array): void; log(...a: any[]): void; admitTimeoutMs?: number }): Promise<Bot> {
+export async function joinMeet(o: { onTitle?(t: string): void; onSpeaker?(e: { kind: string; name: string; text?: string }): void; shotOnFail?: string; url: string; name: string; profileDir?: string; headless: boolean; onAudio(pcm16: Uint8Array): void; log(...a: any[]): void; admitTimeoutMs?: number }): Promise<Bot> {
   const args = ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", "--autoplay-policy=no-user-gesture-required", "--lang=en-US", "--disable-blink-features=AutomationControlled", "--no-default-browser-check", "--disable-features=Translate"];
   const ctxOpts = { locale: "en-US", permissions: ["microphone", "camera"], viewport: { width: 1280, height: 800 }, userAgent: undefined as string | undefined };
   let ctx: any, close: () => Promise<void>;
@@ -25,8 +25,9 @@ async function lobby(page: Page, o: Parameters<typeof joinMeet>[0], close: () =>
   await page.goto(o.url, { waitUntil: "domcontentloaded" });
   const btn = (re: RegExp) => page.getByRole("button", { name: re }).first();
   const visible = async (l: any) => { try { return await l.isVisible({ timeout: 200 }); } catch { return false; } };
-  const deadline = Date.now() + 90_000; let asked = false;
+  const deadline = Date.now() + 90_000; let asked = false, titled = false;
   while (!asked) {
+    if (!titled) { const t = (await page.title().catch(() => "")).replace(/^Meet\s*[-–]\s*/i, "").trim(); if (t && !/^(Meet|Google Meet)$/i.test(t) && !/[a-z]{3}-[a-z]{4}-[a-z]{3}/.test(t)) { titled = true; o.onTitle?.(t); } }
     if (Date.now() > deadline) throw new Error("join: lobby not reached (see screenshot)");
     const body = (await page.evaluate(() => document.body.innerText).catch(() => "")) ?? "";
     if (/You can't join this video call|Check your meeting code|Invalid video call name/i.test(body)) throw new Error("join: " + (body.match(/You can't join this video call|Check your meeting code|Invalid video call name/i)?.[0]));
