@@ -46,21 +46,29 @@
     // upper arm (short sleeve over the top half), elbow, forearm
     capsule(g, S, sx, sy, ex, ey, 50, 52, SKIN, 4);
     capsule(g, S, sx, sy, sx + (ex - sx) * 0.55, sy + (ey - sy) * 0.55, 54, 56, SHIRT, 4);
-    capsule(g, S, ex, ey, wx, wy, 54, 41, SKIN, 4);
+    capsule(g, S, ex, ey, wx, wy, 54, 38, SKIN, 4);
     // hand frame: origin at the wrist, -y along the forearm, turned by the wrist joint
     const fa = Math.atan2(wy - ey, wx - ex) + Math.PI / 2, wr = A.wr.x, open = cl(A.open.x, 0, 1.15), drum = A.drum || 0;
-    g.translate(wx, wy); g.rotate(fa * 0.2 + wr); // the wrist straightens the hand most of the way back to upright
-    // thumb: a metacarpal inside the ball of the thumb and two phalanges, each joint turning a little further upright,
-    // swinging out from the palm as the hand opens. Drawn first: the palm's edge then reads as the crease it grows from.
-    { const o = cl(open, 0, 1), fl = [0.25 * (1 - o), 0.5 * (1 - o), 0.45 * (1 - o)]; let px = THUMB.x, py = THUMB.y, th = 0;
-      for (let i = 0; i < 3; i++) { th += fl[i]; const L = THUMB.len[i] * Math.cos(th), a2 = lerp(THUMB.rest[i], THUMB.ang[i], o) - A.lag * 0.5, qx = px + Math.sin(a2) * L, qy = py - Math.cos(a2) * L;
-        capsule(g, S, px, py, qx, qy, THUMB.r[i], THUMB.r[i + 1], SKIN, 3.5); px = qx; py = qy; } }
-    const palm = S.path().m(-41, 6).q(-60, -48, -66, -116, 10).q(-68, -150, -48, -154, 6).l(50, -156, 6).q(70, -154, 71, -128, 6).q(70, -48, 41, 6, 10).pts;
-    S.fill(g, palm, SKIN);
-    g.save(); S.trace(g, palm); g.clip(); S.fill(g, S.path().m(46, 10).q(58, -70, 50, -160, 8).l(80, -160).l(80, 10).pts, SKIN_SH); g.restore(); // flat shadow on the far side
-    S.ink(g, palm, 4, 5, { taper: 0, color: INK });
-    S.ink(g, S.path().m(-40, -96).q(-4, -112, 38, -84, 10).pts, 1.5, 3.5, { color: INK }); S.ink(g, S.path().m(-30, -66).q(0, -84, 30, -40, 10).pts, 1.5, 3.5, { color: INK }); // palm creases
-    S.ink(g, S.path().m(8, -8).q(40, -40, 40, -92, 10).pts, 1.5, 3.5, { color: INK }); // thenar line
+    g.translate(wx, wy); g.rotate(fa * 0.2 + wr); g.scale(0.92, 0.92); // the wrist straightens the hand most of the way back to upright
+    // Thumb and palm, after photographs of open right hands seen from the palm: the thumb is not a fifth finger stuck on
+    // the side. Its metacarpal lies inside the ball of the thumb (thenar), which bulges the palm's outline from the wrist
+    // out to the thumb's knuckle; from the knuckle's inner side a web of skin curves up to the base of the index finger;
+    // two thick phalanges continue from the knuckle, ending about level with the finger bases when the hand is spread.
+    { const o = cl(open, 0, 1), lg = A.lag * 0.5, a0 = lerp(0.45, 0.9, o) - lg, a1 = lerp(0.3, 0.85, o) - lg, a2 = lerp(0.2, 0.8, o) - lg;
+      const mx = 30 + Math.sin(a0) * 62, my = -22 - Math.cos(a0) * 62, nx = Math.cos(a1), ny = Math.sin(a1), R = 25; // the knuckle (MCP) and the normal across it
+      const ox = mx + nx * R, oy = my + ny * R, ix = mx - nx * R, iy = my - ny * R, bx = lerp(74, 98, o), by = lerp(-10, -2, o), wcx = lerp(64, 72, o), wcy = lerp(-98, -82, o);
+      S.fill(g, S.path().m(41, 6).q(bx, by, ox, oy, 12).l(ix, iy, 2).q(wcx, wcy, 69, -116, 12).l(20, -112, 2).l(10, 0, 2).pts, SKIN);
+      S.ink(g, S.path().m(41, 6).q(bx, by, ox, oy, 12).pts, 4, 5, { taper: 0, color: INK });     // ball of the thumb
+      S.ink(g, S.path().m(ix, iy).q(wcx, wcy, 69, -116, 12).pts, 4, 5, { taper: 0, color: INK }); // the web up to the index finger
+      const f0 = 0.35 * (1 - o), f1 = f0 + 0.4 * (1 - o), L0 = 47 * Math.cos(f0), L1t = 38 * Math.cos(f1);
+      const p1x = mx + Math.sin(a1) * L0, p1y = my - Math.cos(a1) * L0, p2x = p1x + Math.sin(a2) * L1t, p2y = p1y - Math.cos(a2) * L1t;
+      capsule(g, S, mx, my, p1x, p1y, R, 22.5, SKIN, 4); capsule(g, S, p1x, p1y, p2x, p2y, 22.5, 19.5, SKIN, 4);
+      const jx = Math.cos(a2), jy = Math.sin(a2); S.ink(g, [p1x - jx * 12, p1y - jy * 12, p1x + jx * 12, p1y + jy * 12], 1.5, 2.5, { color: INK }); } // joint crease
+    const palm = S.path().m(-41, 6).q(-62, -48, -67, -116, 10).q(-69, -150, -48, -154, 6).l(50, -156, 6).q(70, -154, 71, -128, 6).l(69, -116, 2).pts;
+    S.fill(g, palm.concat([20, -60, 41, 6]), SKIN);
+    S.ink(g, palm, 4, 5, { taper: 0, color: INK }); // open on the thumb side, where the palm runs into the ball of the thumb
+    S.ink(g, S.path().m(-40, -96).q(-4, -112, 40, -92, 10).pts, 1.5, 3.5, { color: INK }); S.ink(g, S.path().m(-34, -70).q(0, -86, 34, -62, 10).pts, 1.5, 3.5, { color: INK }); // palm creases
+    S.ink(g, S.path().m(60, -108).q(4, -84, 14, -4, 12).pts, 1.5, 3.5, { color: INK }); // the crease around the ball of the thumb
     // fingers: three phalanges each; flexion accumulates joint by joint and foreshortens the drawn length
     for (let f = 0; f < 4; f++) { const F = FINGERS[f], ang = F.spread * (0.3 + 0.7 * open) - A.lag * (1 + 0.15 * f);
       const tap = drum * Math.max(0, Math.sin(t * 9.5 - f * 0.85)) * 0.55, base = (1 - open) * F.curl;
@@ -89,7 +97,7 @@
       // the arm: joint targets from the level of impatience, followed by springs (slightly under-damped, so it settles like a limb)
       const up = on ? sm((p - 0.1) / 0.22) : 0, high = sm((p - 0.3) / 0.45), wave = sm((p - 0.5) / 0.35), wv = Math.sin(t * 6.4), arm = m.arm, dt = c.dt || 0;
       if (dt > 0) {
-        spring(arm.wx, 162 - 22 * high + 10 * wave * wv, 9, 0.75, dt);
+        spring(arm.wx, 158 - 26 * high + 10 * wave * wv, 9, 0.75, dt);
         spring(arm.wy, lerp(lerp(900, 690, up), 476, high * up) - 44 * go * (0.3 + 0.7 * high), 9, 0.72, dt);
         spring(arm.open, up * (0.12 + 0.78 * high) + 0.45 * go, 11, 0.8, dt);
         const wr0 = arm.wr.x; spring(arm.wr, 0.06 + 0.16 * wave * wv + 0.1 * go * m.side, 16, 0.7, dt);
