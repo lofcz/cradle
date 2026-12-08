@@ -1,13 +1,20 @@
 <!doctype html>
-<!-- Demo reel of the face engine (face.js, the same code page.js runs live in Meet): idle -> listening -> speaking -> working -> happy -> confused -> idle.
+<!-- Demo reel of the face engine (face.js + states/*.js, the same code page.js runs live in Meet):
+     idle -> listening -> speaking -> working -> happy -> confused -> idle. Deterministic: fixed 60 Hz steps, seeded PRNG.
      Render: npx hyperframes render meet/avatar --variables '{"name":"Matěj 2.0"}'   (gchat-meet face-demo does this) -->
 <html lang="en" data-resolution="landscape"
   data-composition-variables='[{"id":"name","type":"string","label":"Bot name","description":"Display name of the AI participant","default":"Matěj 2.0"}]'>
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=1280, height=720" />
-    <style>* { margin: 0; padding: 0; } html, body { width: 1280px; height: 720px; overflow: hidden; background: #010803; } canvas { display: block; }</style>
+    <style>* { margin: 0; padding: 0; } html, body { width: 1280px; height: 720px; overflow: hidden; background: #020202; } canvas { display: block; }</style>
     <script src="face.js"></script>
+    <script src="states/idle.js"></script>
+    <script src="states/listening.js"></script>
+    <script src="states/speaking.js"></script>
+    <script src="states/working.js"></script>
+    <script src="states/happy.js"></script>
+    <script src="states/confused.js"></script>
   </head>
   <body>
     <div id="root" data-composition-id="main" data-start="0" data-duration="20" data-width="1280" data-height="720" data-no-timeline>
@@ -19,16 +26,16 @@
       // deterministic fake inputs: someone talking while "listening", syllables while "speaking"
       const inputs = (t) => { const s = at(t); return {
         state: ["working", "happy", "confused"].includes(s) ? s : undefined,
-        hear: s === "listening" ? .2 : 0,
-        speak: s === "speaking" ? Math.max(0, Math.sin(t * 17) * .5 + Math.sin(t * 5.3) * .35) : 0 }; };
-      const name = (window.__hyperframes && window.__hyperframes.getVariables && window.__hyperframes.getVariables().name) || "Matěj 2.0";
+        hear: s === "listening" ? Math.max(0, 0.25 + Math.sin(t * 11) * 0.2 + Math.sin(t * 2.3) * 0.2) : 0,
+        speak: s === "speaking" ? Math.max(0, Math.sin(t * 17) * 0.5 + Math.sin(t * 5.3) * 0.35 + Math.sin(t * 1.1) * 0.2) : 0 }; };
+      const hf = window.__hyperframes || {};
+      const name = (hf.getVariables && hf.getVariables().name) || "Matěj 2.0";
       let face, simT = 0; const DT = 1 / 60, cv = document.getElementById("scene");
-      const reset = () => { face = CradleFace.create(cv, { name }); simT = 0; };
-      reset();
-      window.__hyperframes.registerFrameSource({
-        element: cv, ready: Promise.resolve(),
-        render: (t) => { if (t < simT - 1e-6) reset(); while (simT + DT <= t + 1e-9) { face.step(DT, inputs(simT)); simT += DT; } face.draw(); },
-      });
+      const reset = () => { face = CradleFace.create(cv, { name, seed: 20260 }); simT = 0; };
+      const ready = CradleFace.loadFont("fonts/Righteous-Regular.ttf").then(reset);
+      const render = (t) => { if (t < simT - 1e-6) reset(); while (simT + DT <= t + 1e-9) { face.step(DT, inputs(simT)); simT += DT; } face.draw(); };
+      if (hf.registerFrameSource) hf.registerFrameSource({ element: cv, ready, render });
+      else ready.then(() => { const t0 = performance.now(); const loop = () => { render(((performance.now() - t0) / 1000) % 20); requestAnimationFrame(loop); }; loop(); }); // plain browser preview
     </script>
   </body>
 </html>

@@ -1,43 +1,100 @@
 <!doctype html>
-<!-- Face playground: open this file in a browser. Same engine (face.js) the bot runs in Meet. -->
-<html lang="en"><head><meta charset="UTF-8"><title>Face playground</title>
+<!-- Face playground: open this file in a browser (file:// works). Same engine (face.js + states/*.js) the bot runs in Meet. -->
+<html lang="en"><head><meta charset="UTF-8"><title>CradleFace playground</title>
 <script src="face.js"></script>
+<script src="states/idle.js"></script>
+<script src="states/listening.js"></script>
+<script src="states/speaking.js"></script>
+<script src="states/working.js"></script>
+<script src="states/happy.js"></script>
+<script src="states/confused.js"></script>
 <style>
-  body { margin: 0; background: #050a07; color: #b8ffd0; font: 14px system-ui, sans-serif; display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 18px; }
-  canvas { width: min(96vw, 1280px); aspect-ratio: 16/9; border-radius: 12px; box-shadow: 0 0 40px #0f3; }
+  body { margin: 0; background: #0a0b0c; color: #b8ffd0; font: 13px ui-monospace, "DejaVu Sans Mono", monospace; display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 14px; padding: 14px; box-sizing: border-box; min-height: 100vh; }
+  #main { display: flex; flex-direction: column; gap: 12px; align-items: center; }
+  #c { width: 100%; max-width: 1280px; aspect-ratio: 16/9; border-radius: 10px; box-shadow: 0 10px 40px #000; }
+  #tile { width: 320px; height: 180px; border-radius: 6px; outline: 1px solid #234; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; justify-content: center; }
-  button { background: #0b2414; color: #b8ffd0; border: 1px solid #2f7a4a; border-radius: 8px; padding: 8px 14px; font: inherit; cursor: pointer; }
+  button { background: #10241a; color: #b8ffd0; border: 1px solid #2f7a4a; border-radius: 7px; padding: 7px 12px; font: inherit; cursor: pointer; }
   button.on { background: #2f7a4a; color: #fff; }
   label { display: flex; gap: 6px; align-items: center; }
-  #now { font-family: monospace; opacity: .8; }
+  input[type=range] { width: 140px; }
+  #side { display: flex; flex-direction: column; gap: 10px; }
+  #now { opacity: .85; }
+  table { border-collapse: collapse; width: 100%; } td { padding: 1px 4px; white-space: nowrap; } td.v { text-align: right; width: 52px; }
+  .bar { position: relative; height: 8px; background: #13261b; width: 110px; } .bar i { position: absolute; top: 0; bottom: 0; background: #3fd477; }
+  .bar b { position: absolute; top: -2px; bottom: -2px; width: 1px; background: #888; }
+  h3 { margin: 6px 0 2px; font-size: 12px; color: #7fbf98; font-weight: 600; }
 </style></head><body>
-<canvas id="c" width="1280" height="720"></canvas>
-<div class="row" id="states"></div>
-<div class="row">
-  <label>speaking level <input id="speak" type="range" min="0" max="1" step="0.01" value="0"></label>
-  <label><input id="talk" type="checkbox"> fake speech</label>
-  <label>heard (someone else talks) <input id="hear" type="range" min="0" max="1" step="0.01" value="0"></label>
-  <label><input id="tour" type="checkbox"> tour (random state every 2.5 s)</label>
-  <label>speed <input id="speed" type="range" min="0.1" max="2" step="0.05" value="1"> <span id="sv">1×</span></label>
+<div id="main">
+  <canvas id="c" width="1280" height="720"></canvas>
+  <div class="row" id="states"></div>
+  <div class="row">
+    <label><input id="talk" type="checkbox"> fake speech</label>
+    <label>speak <input id="speak" type="range" min="0" max="1" step="0.01" value="0"><span id="speakv">0.00</span></label>
+    <label><input id="crowd" type="checkbox"> fake crowd</label>
+    <label>hear <input id="hear" type="range" min="0" max="1" step="0.01" value="0"><span id="hearv">0.00</span></label>
+  </div>
+  <div class="row">
+    <label><input id="tour" type="checkbox"> random tour (3 s)</label>
+    <label>speed <input id="speed" type="range" min="0" max="1" step="0.001" value="0.769"> <span id="sv">1.00×</span></label>
+    <button id="pause">pause</button><button id="stepb">step 1/24 s</button>
+    <label><input id="showp" type="checkbox" checked> params</label>
+  </div>
+  <div id="now"></div>
 </div>
-<div id="now"></div>
+<div id="side">
+  <canvas id="tile" width="320" height="180" title="what a small Meet tile shows (320x180)"></canvas>
+  <div id="perf"></div>
+  <div id="params"></div>
+</div>
 <script>
-  const cv = document.getElementById("c"), face = CradleFace.create(cv, { name: new URLSearchParams(location.search).get("name") || "Matěj 2.0" });
-  const states = ["idle", ...CradleFace.states.filter((s) => !["idle", "listening", "speaking"].includes(s))];
-  let state = "idle"; const box = document.getElementById("states"), btns = {};
-  const pick = (s) => { state = s; for (const k in btns) btns[k].classList.toggle("on", k === s); };
-  for (const s of states) { const b = document.createElement("button"); b.textContent = s; b.onclick = () => pick(s); box.appendChild(b); btns[s] = b; }
-  pick("idle");
-  const $ = (id) => document.getElementById(id);
-  $("speed").oninput = () => $("sv").textContent = $("speed").value + "×";
-  let last = performance.now(), t = 0, nextTour = 0;
+  const $ = (id) => document.getElementById(id), cv = $("c");
+  const name = new URLSearchParams(location.search).get("name") || "Matěj 2.0";
+  const face = CradleFace.create(cv, { name });
+  CradleFace.loadFont("fonts/Righteous-Regular.ttf").then((ok) => { if (!ok) $("perf").dataset.font = "font: fallback (serve over http, or use a browser that allows file:// fonts)"; });
+  // state buttons come from whatever states/*.js defined; "auto" = no host state (speaking/listening/idle from the levels)
+  let hostState; const btns = {};
+  const pick = (s) => { hostState = s; for (const k in btns) btns[k].classList.toggle("on", (k === "auto" ? undefined : k) === s); };
+  for (const s of ["auto", ...CradleFace.states]) { const b = document.createElement("button"); b.textContent = s; b.onclick = () => pick(s === "auto" ? undefined : s); $("states").appendChild(b); btns[s] = b; }
+  pick(undefined);
+  // speed: slider 0..1 maps log-wise to 0.05x..2x
+  const speed = () => 0.05 * Math.pow(40, +$("speed").value);
+  $("speed").oninput = () => ($("sv").textContent = speed().toFixed(2) + "×");
+  let paused = false, stepOnce = false;
+  $("pause").onclick = () => { paused = !paused; $("pause").classList.toggle("on", paused); };
+  $("stepb").onclick = () => { stepOnce = true; };
+  // params table
+  const P = CradleFace.params, rows = {};
+  const tbl = document.createElement("table"); $("params").append(Object.assign(document.createElement("h3"), { textContent: "params (spring outputs)" }), tbl);
+  for (const k in P) { const tr = tbl.insertRow(); tr.title = P[k].doc; tr.insertCell().textContent = k; const v = tr.insertCell(); v.className = "v";
+    const bc = tr.insertCell(), bar = document.createElement("div"); bar.className = "bar"; const fillEl = document.createElement("i"), zero = document.createElement("b"); bar.append(fillEl, zero); bc.append(bar);
+    const z = (0 - P[k].min) / (P[k].max - P[k].min); zero.style.left = Math.max(0, Math.min(1, z)) * 100 + "%"; rows[k] = { v, fillEl, z: Math.max(0, Math.min(1, z)) }; }
+  const wt = document.createElement("table"); $("params").append(Object.assign(document.createElement("h3"), { textContent: "state weights" }), wt);
+  const tile = $("tile").getContext("2d"); tile.imageSmoothingQuality = "high";
+  let last = performance.now(), t = 0, nextTour = 0, drawMs = 0, frames = 0;
   function frame(now) {
-    const dt = Math.min(.1, (now - last) / 1000) * +$("speed").value; last = now; t += dt;
-    if ($("tour").checked && t > nextTour) { pick(states[Math.floor(Math.random() * states.length)]); if (Math.random() < .4) $("talk").checked = !$("talk").checked; nextTour = t + 2.5; }
-    const speak = $("talk").checked ? Math.max(0, Math.sin(t * 17) * .5 + Math.sin(t * 5.3) * .35) : +$("speak").value;
-    face.step(dt, { state: state === "idle" ? undefined : state, speak, hear: +$("hear").value });
-    face.draw();
-    $("now").textContent = "shown: " + face.state + "   (listening/speaking are automatic from the sliders; working/happy/confused are set by the agent)";
+    let dt = Math.min(0.1, (now - last) / 1000) * speed(); last = now;
+    if (paused) dt = stepOnce ? 1 / 24 : 0; stepOnce = false;
+    t += dt;
+    if ($("tour").checked && t > nextTour) { const all = [undefined, ...CradleFace.states.filter((s) => !["idle", "speaking", "listening"].includes(s))];
+      pick(all[Math.floor(Math.random() * all.length)]); const r = Math.random(); $("talk").checked = r < 0.4; $("crowd").checked = r > 0.75; nextTour = t + 3; }
+    const speak = $("talk").checked ? Math.max(0, Math.sin(t * 17) * 0.5 + Math.sin(t * 5.3) * 0.35 + Math.sin(t * 1.1) * 0.2) : +$("speak").value;
+    const hear = $("crowd").checked ? Math.max(0, 0.25 + Math.sin(t * 11) * 0.2 + Math.sin(t * 2.3) * 0.2) : +$("hear").value;
+    $("speakv").textContent = speak.toFixed(2); $("hearv").textContent = hear.toFixed(2);
+    if (dt > 0) face.step(dt, { state: hostState, speak, hear });
+    const a = performance.now(); face.draw(); drawMs = drawMs * 0.95 + (performance.now() - a) * 0.05;
+    tile.drawImage(cv, 0, 0, 320, 180);
+    if (++frames % 6 === 0) {
+      $("now").textContent = "active: " + face.state + "   host state: " + (hostState || "(auto)") + "   t = " + face.time.toFixed(2) + " s";
+      $("perf").textContent = "draw() ≈ " + drawMs.toFixed(1) + " ms (JS side; raster is deferred) " + ($("perf").dataset.font || "");
+      $("params").style.display = $("showp").checked ? "" : "none";
+      if ($("showp").checked) {
+        for (const k in rows) { const p = P[k], x = face.params[k], u = Math.max(0, Math.min(1, (x - p.min) / (p.max - p.min))), r = rows[k];
+          r.v.textContent = x.toFixed(2); r.fillEl.style.left = Math.min(u, r.z) * 100 + "%"; r.fillEl.style.width = Math.abs(u - r.z) * 100 + "%"; }
+        wt.innerHTML = ""; for (const s in face.weights) { const tr = wt.insertRow(); tr.insertCell().textContent = s; const v = tr.insertCell(); v.className = "v"; v.textContent = face.weights[s].toFixed(2);
+          const bc = tr.insertCell(), bar = document.createElement("div"); bar.className = "bar"; const f = document.createElement("i"); f.style.width = face.weights[s] * 100 + "%"; bar.append(f); bc.append(bar); }
+      }
+    }
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);

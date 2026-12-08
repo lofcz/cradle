@@ -1,13 +1,15 @@
 // The browser side: Chromium (Playwright) joins a Meet as a participant, with page.js hooking audio in and out.
 import { chromium, type Browser, type Page } from "playwright-core";
-import { readFileSync, mkdirSync, existsSync, statSync } from "node:fs";
+import { readFileSync, mkdirSync, existsSync, statSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 
 export type Bot = { status(text: string): Promise<void>; roster(): Promise<{ id: string; name: string }[]>; diag(): Promise<any>; page: Page; close(): Promise<void>; play(pcm24: Uint8Array): Promise<number>; stop(): Promise<void>; playingMs(): Promise<number>; chat(text: string): Promise<void>; leave(): Promise<void>; inCall(): Promise<boolean>; participants(): Promise<number>; shot(path: string): Promise<void> };
 
 const HERE = dirname(new URL(import.meta.url).pathname);
-const PAGE_JS = readFileSync(join(HERE, "avatar/face.js"), "utf8") + "\n" + readFileSync(join(HERE, "page.js"), "utf8");
+// face engine + every state module (states/*.js) + the hooks; read per join so edits to the face apply to the next meeting
+const pageJs = () => [join(HERE, "avatar/face.js"), ...readdirSync(join(HERE, "avatar/states")).filter((f) => f.endsWith(".js")).sort().map((f) => join(HERE, "avatar/states", f)), join(HERE, "page.js")].map((f) => readFileSync(f, "utf8")).join("\n;\n");
+const FONT = join(HERE, "avatar/fonts/Righteous-Regular.ttf");
 
 export async function joinMeet(o: { onTitle?(t: string): void; onSpeaker?(e: { kind: string; name: string; text?: string }): void; shotOnFail?: string; url: string; name: string; profileDir?: string; headless: boolean; onAudio(pcm16: Uint8Array): void; log(...a: any[]): void; admitTimeoutMs?: number; video?: { mode: string; file?: string; label?: string } }): Promise<Bot> {
   const args = ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", "--autoplay-policy=no-user-gesture-required", "--lang=en-US", "--disable-blink-features=AutomationControlled", "--no-default-browser-check", "--disable-features=Translate"];
@@ -20,7 +22,7 @@ export async function joinMeet(o: { onTitle?(t: string): void; onSpeaker?(e: { k
   await ctx.exposeBinding("__cradleSpeaker", (_s, j: string) => { try { o.onSpeaker?.(JSON.parse(j)); } catch {} });
   const vfile = o.video?.mode === "file" && o.video.file ? webm(o.video.file, o.log) : undefined;
   if (vfile) await ctx.exposeBinding("__cradleVideoFile", () => readFileSync(vfile).toString("base64"));
-  await ctx.addInitScript("window.__cradleCfg = " + JSON.stringify({ name: o.name, video: o.video ? { ...o.video, mode: o.video.mode === "file" && !vfile ? "card" : o.video.mode } : undefined }) + ";\n" + PAGE_JS);
+  await ctx.addInitScript("window.__cradleCfg = " + JSON.stringify({ name: o.name, font: existsSync(FONT) ? "data:font/ttf;base64," + readFileSync(FONT).toString("base64") : undefined, video: o.video ? { ...o.video, mode: o.video.mode === "file" && !vfile ? "card" : o.video.mode } : undefined }) + ";\n" + pageJs());
   const page = ctx.pages()[0] ?? await ctx.newPage();
   try { return await lobby(page, o, close); } catch (e) { if (o.shotOnFail) await page.screenshot({ path: o.shotOnFail }).catch(() => {}); await close().catch(() => {}); throw e; }
 }

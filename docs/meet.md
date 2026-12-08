@@ -100,10 +100,11 @@ While someone speaks, `~/.cache/gchat/meet/<code>/diag.jsonl` records the partic
 
 The bot never sends a real camera. `page.js` answers Meet's video `getUserMedia` with a 24 fps canvas track. `meet.video.mode`:
 
-- `"face"` (default): an original 1950s-cartoon head in CRT phosphor green (`meet/avatar/face.js`), drawn live. Each feature (head sway and tilt, brows, lids, pupils, squint, smile, mouth open/width/shift, the thought bubble) is a critically damped spring chasing the pose of the current state. A state change only moves targets, so expressions always morph, never cut.
-  - `listening` comes on automatically when remote audio is heard; `speaking` comes from the TTS level, which also drives the lips.
-  - `working` is set while a dispatched task runs. The agent can set `happy`, `confused`, `working` or `idle` with `gchat-meet face <code> <state>`.
-  - Try it in a browser: `meet/avatar/playground.html`. `gchat-meet face-demo` renders a demo reel with HyperFrames (`meet/avatar/index.html`, the same engine run as a frame source).
+- `"face"` (default): an original retro-futurist CRT wrist terminal with a cartoon mascot and "MATĚJ 2.0" set in Righteous (OFL, `meet/avatar/fonts/`). Drawn live at 24 fps by `meet/avatar/face.js`, the rig: bezel, phosphor bloom, scanlines, level dials, and about 30 spring-driven face params. Each state is its own module in `meet/avatar/states/<state>.js` (`CradleFace.defineState`): a pose, procedural offsets, and drawing layers scaled by the state's own weight spring. Every change only moves spring targets and fades weights, so all states morph into each other.
+  - `listening` comes on automatically from remote audio; `speaking` from the TTS level, with per-syllable mouth shapes.
+  - `working` is set while a dispatched task runs. The agent sets `happy`, `confused`, `working` or `idle` with `gchat-meet face <code> <state>`.
+  - `bot.ts` concatenates `face.js`, `states/*.js` and `page.js` into the init script, and passes the font as a data URL.
+  - Try it: `meet/avatar/playground.html` (state buttons, fake speech and crowd, 0.05× slow motion, live params, a 320x180 tile preview). Demo reel: `gchat-meet face-demo` (HyperFrames, `meet/avatar/index.html`).
 - `"card"`: a plain canvas card with name and status line.
 - `"file"` (implied by `file`): `{"video": {"file": "/path/clip.mp4", "label": "…"}}`. The clip loops, with an optional label pill. Playwright's Chromium has no H.264/AAC, so non-webm files are transcoded once to VP9 720p into `~/.cache/gchat/meet/video/`; if that fails, the card is used.
 - `"off"`: the camera stays off.

@@ -34,6 +34,7 @@
     const V = CFG.video || {}; let vid = null;
     if (V.mode === "face" && window.CradleFace) {
       const face = window.CradleFace.create(cv, { name: CFG.name }); let last = performance.now();
+      if (CFG.font && window.CradleFace.loadFont) window.CradleFace.loadFont(CFG.font);
       const tick = () => { const now = performance.now(), dt = Math.min(.2, (now - last) / 1000); last = now; face.step(dt, { speak: level(), hear: heard, state: status }); face.draw(); };
       setInterval(tick, 40); tick(); return cv;
     }
