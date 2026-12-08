@@ -3,8 +3,7 @@
      Rendered by `gchat-meet avatar` (HyperFrames) into ~/.cache/gchat/meet/avatar/<name>.webm; page.js loops it and overlays the live status. -->
 <html lang="en" data-resolution="landscape"
   data-composition-variables='[
-    {"id":"name","type":"string","label":"Bot name","description":"Display name of the AI participant","default":"AI agent"},
-    {"id":"subtitle","type":"string","label":"Subtitle","description":"What the participant is","default":"AI agent"}
+    {"id":"name","type":"string","label":"Bot name","description":"Display name of the AI participant","default":"Matěj 2.0"}
   ]'>
   <head>
     <meta charset="UTF-8" />
@@ -33,9 +32,7 @@
              background: radial-gradient(circle at 35% 30%, #c4b5fd 0%, #7c3aed 38%, #0e7490 100%);
              box-shadow: inset 0 -20px 50px rgba(0,0,0,.35), 0 0 60px rgba(139,92,246,.5);
              display: flex; align-items: center; justify-content: center; }
-      #orb span { font-size: 84px; font-weight: 800; letter-spacing: -.03em; text-shadow: 0 4px 24px rgba(0,0,0,.35); }
-      #name { position: absolute; left: 0; right: 0; top: 548px; text-align: center; font-size: 54px; font-weight: 700; letter-spacing: -.02em; }
-      #sub { position: absolute; left: 0; right: 0; top: 622px; text-align: center; font-size: 28px; font-weight: 500; color: #c4b5fd; letter-spacing: .12em; text-transform: uppercase; }
+      #name { position: absolute; left: 0; right: 0; top: 570px; text-align: center; font-size: 54px; font-weight: 700; letter-spacing: -.02em; }
     </style>
   </head>
   <body>
@@ -46,10 +43,9 @@
         <div class="ring" id="r2"><div class="dot"></div></div>
         <div class="ring" id="r1"><div class="dot"></div></div>
         <div id="halo"></div>
-        <div id="orb"><span>AI</span></div>
+        <div id="orb"></div>
       </div>
-      <h1 id="name" class="clip" data-start="0" data-duration="8" data-track-index="0" data-var-text="name">AI agent</h1>
-      <div id="sub" class="clip" data-start="0" data-duration="8" data-track-index="1" data-var-text="subtitle">AI agent</div>
+      <h1 id="name" class="clip" data-start="0" data-duration="8" data-track-index="0" data-var-text="name">Matěj 2.0</h1>
     </div>
     <script>
       const tl = gsap.timeline({ paused: true });
