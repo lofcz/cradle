@@ -14,6 +14,15 @@ export function loadEnv(): Record<string, string> {
   for (const [k, v] of Object.entries(process.env)) if (v && !(k in out) && /^(SONIOX|CARTESIA|AZURE|ELEVENLABS)_/.test(k)) out[k] = v;
   return out;
 }
+// the claude CLI is often only on an interactive PATH (nvm); services need to find it themselves
+export function findClaude(): string {
+  const w = Bun.which("claude"); if (w) return w;
+  const { readdirSync, existsSync } = require("node:fs");
+  const nvm = join(HOME, ".nvm/versions/node");
+  try { for (const v of readdirSync(nvm).sort().reverse()) if (existsSync(join(nvm, v, "bin/claude"))) return join(nvm, v, "bin/claude"); } catch {}
+  for (const p of [join(HOME, ".local/bin/claude"), join(HOME, ".claude/local/claude")]) if (require("node:fs").existsSync(p)) return p;
+  return "claude";
+}
 // "env:NAME" values are read from meet.env / the environment
 export const resolve = (v: any, env: Record<string, string>) => typeof v === "string" && v.startsWith("env:") ? env[v.slice(4)] : v;
 

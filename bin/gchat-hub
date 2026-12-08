@@ -28,6 +28,8 @@ const NAME = /^[a-z0-9][a-z0-9_-]{0,40}$/;
 // Deployment-specific identities: ~/.config/ai-assistant/config.json (see examples/config.example.json).
 const CFG = readJson(join(CONF, "config.json"), {});
 const AI_NAME: string = CFG.aiName ?? "the AI";
+// the cradle Chrome extension (fixed id from the "key" in chrome-extension/manifest.json); config.extensionIds overrides
+const EXT_ID = "lkoalbmbjnhhmgkojmpgjppknknmkfmp";
 
 // ---------------------------------------------------------------- client side
 const cmd = process.argv[2];
@@ -56,7 +58,7 @@ if (cmd && cmd !== "serve") {
 
 // ---------------------------------------------------------------- daemon
 type Agent = "claude" | "codex" | "cx" | "agy";
-type Mon = { name: string; space: string; cwd?: string; session?: string; paused?: boolean; dm?: boolean; pull?: string; wsSub?: string; created?: string; triage?: boolean; agent?: Agent; agentArgs?: string[] };
+type Mon = { kind?: "meet"; meeting?: string; url?: string; ended?: number; name: string; space: string; cwd?: string; session?: string; paused?: boolean; dm?: boolean; pull?: string; wsSub?: string; created?: string; triage?: boolean; agent?: Agent; agentArgs?: string[] };
 type Ev = Record<string, any>;
 const MONS = join(DIR, "monitors.json");
 const QUEUES = join(CACHE, "queues.json");
@@ -66,7 +68,8 @@ let mons: Mon[] = readJson(MONS, []);
 const saveMons = () => writeAtomic(MONS, JSON.stringify(mons, null, 1));
 const aliases = () => readJson(join(CONF, "aliases.json"), {});
 const spaceId = (s: string) => s?.startsWith("spaces/") ? s : (aliases()[s] ?? s);
-const rulesFile = (n: string) => join(DIR, n + ".md");
+// meeting monitors share meet.md (rules for every meeting); chat monitors have <name>.md
+const rulesFile = (n: string) => join(DIR, (mons.find((x) => x.name === n)?.kind === "meet" ? "meet" : n) + ".md");
 const globalText = () => readText(join(DIR, "global.md"));
 
 // per-monitor runtime: queue survives restarts, the rest is live state
@@ -248,7 +251,7 @@ async function triage(n: string) {
   log("triage", n, verdict, why, batch.length);
   persist(); flush(n);
 }
-const byspace = (sp: string) => mons.filter((m) => spaceId(m.space) === sp);
+const byspace = (sp: string) => mons.filter((m) => m.kind !== "meet" && spaceId(m.space) === sp);
 
 // rules files → sessions
 watch(DIR, (_ev, f) => {
@@ -301,7 +304,7 @@ async function renewWs(wsSub: string, space: string) {
 const loops = new Map<string, { stop: boolean }>();
 function syncLoops() {
   const want = new Map<string, Mon>();
-  for (const m of mons) if (!m.paused) { const sp = spaceId(m.space); if (!want.get(sp)?.pull) want.set(sp, m); }
+  for (const m of mons) if (!m.paused && m.kind !== "meet") { const sp = spaceId(m.space); if (!want.get(sp)?.pull) want.set(sp, m); }
   for (const [sp, l] of loops) if (!want.has(sp)) { l.stop = true; loops.delete(sp); }
   for (const [sp, m] of want) if (!loops.has(sp)) {
     const l = { stop: false }; loops.set(sp, l);
@@ -352,6 +355,7 @@ setInterval(() => {
 
 const BT = String.fromCharCode(96), code = (s: string) => BT + s + BT;
 function brief(m: Mon) {
+  if (m.kind === "meet") return meetBrief(m);
   const push = isPush(m);
   const how = push ? [
     "- You do not wait or poll. gchat-hub delivers events to you as new user messages starting with " + code("[gchat-hub]") + ", followed by JSON lines. Between deliveries you are idle; that is normal.",
@@ -377,6 +381,69 @@ function brief(m: Mon) {
     (push ? "Nothing to do until the first delivery: acknowledge in one word.\n" : "Now arm the waiter: " + code("gchat-hub wait " + m.name) + ".\n");
 }
 
+function meetBrief(m: Mon) {
+  const push = isPush(m), c = m.meeting!, bot = CFG.meet?.botName ?? AI_NAME;
+  const how = push ? [
+    "- You do not wait or poll. gchat-hub delivers events to you as new user messages starting with " + code("[gchat-hub]") + ", followed by JSON lines. Between deliveries you are idle; that is normal.",
+    "- One delivery is one turn: start the work, then end the turn. When a batch needs nothing from you, end with an empty reply.",
+  ] : [
+    "- Wait for work with " + code("gchat-hub wait " + m.name) + ", run in the background (Bash with run_in_background, or a REPL " + code("$") + " command with .timeout(3000) so it moves to the background). It blocks until there is something for you, prints JSON lines and exits; you are notified when it exits. Never restart it on a timer; do not use the Monitor tool for it.",
+    "- Keep exactly one waiter. Re-arm it right after reading its output, before you start any work.",
+    "- When a batch needs nothing from you, re-arm and end your turn with no text at all.",
+  ];
+  return "# You are the agent behind \"" + bot + "\" in the Google Meet " + c + " (" + (m.url ?? "https://meet.google.com/" + c) + ")\n\n" +
+    "A voice front-end (gchat-meet) sits in the call: it transcribes with speaker names, a fast dispatcher answers small things out loud itself, and hands you the real work.\n\n" +
+    "## How this works\n" + how.join("\n") + "\n" +
+    "- Lines of type " + code("meet") + ": " + code("task") + " is what was asked of you (self-contained), " + code("said") + " what was already said out loud as an acknowledgement, " + code("recent") + " the last turns, " + code("transcript") + " the full transcript file. " + code("event: \"left\"") + " or " + code("\"join-failed\"") + " means the meeting is over for the bot. " + code("rules") + " lines replace the rules below.\n" +
+    "- For every task, spawn a subagent on the most capable model (Opus 5.5) to do the work, in the background, so this session stays free for the next task. Give it the task, the relevant recent turns and how to answer.\n" +
+    "- Answer out loud with " + code("gchat-meet say " + c + " \"…\"") + ": one to three short spoken sentences in the meeting's language, no lists, markdown or URLs, addressed to the person who asked. Links, numbers, tables or anything longer go to the meeting chat: " + code("gchat-meet chat " + c + " \"…\"") + ". More context: " + code("gchat-meet transcript " + c + " -n 80") + ".\n" +
+    "- Speak only to deliver what was asked or to ask one necessary clarifying question. Never comment on the conversation, never jump in while people discuss.\n" +
+    "- Be quiet and cheap: never report that you are waiting or that nothing happened; write in this session only about finished work, decisions for the user, or failures.\n" +
+    "- When the meeting ends, finish running work; deliver promised follow-ups where they were asked for (a Chat space via " + code("ai-say <space> …") + ", otherwise tell the user here).\n\n" +
+    "## Global rules (all monitors)\n\n" + (globalText().trim() || "(none)") + "\n\n" +
+    "## Meeting rules (" + join(DIR, "meet.md") + ")\n\n" + (readText(join(DIR, "meet.md")).trim() || "(none)") + "\n\n" +
+    (push ? "Nothing to do until the first delivery: acknowledge in one word.\n" : "Now arm the waiter: " + code("gchat-hub wait " + m.name) + ".\n");
+}
+
+// ---- meetings: an ad-hoc monitor per Meet, created by POST /meets (widget, Chrome extension) and removed after it ends
+const MEET_STATE = join(HOME, ".cache/gchat/meet");
+const meetCode = (s: string) => /([a-z]{3}-[a-z]{4}-[a-z]{3})/.exec(s)?.[1];
+function openTerminal(m: Mon) {
+  openCommand(m).then((cmd) => {
+    Bun.spawn(["systemd-run", "--user", "--scope", "--quiet", "konsole", ...(m.cwd ? ["--workdir", m.cwd] : []), "-p", "tabtitle=gchat " + m.name, "-e", "bash", "-lc", cmd + "; exec bash"], { env: CLI_ENV, stdout: "ignore", stderr: "ignore" });
+  }).catch((e) => log("open", m.name, String(e)));
+}
+function removeMonitor(m: Mon, why: string) {
+  R(m.name).waiter?.(JSON.stringify({ type: "superseded", note: why }) + "\n");
+  mons = mons.filter((x) => x !== m); delete rt[m.name]; saveMons(); persist(); syncLoops();
+  if (m.kind !== "meet") try { renameSync(rulesFile(m.name), rulesFile(m.name) + ".removed"); } catch {}
+}
+const KEEP_ENDED = () => (CFG.meet?.keepEndedMin ?? 30) * 60e3;
+function scheduleRemoval(m: Mon) { setTimeout(() => { const cur = mons.find((x) => x.name === m.name); if (cur?.ended) removeMonitor(cur, "meeting ended"); }, Math.max(0, (m.ended ?? Date.now()) + KEEP_ENDED() - Date.now())); }
+for (const m of mons) if (m.kind === "meet" && m.ended) scheduleRemoval(m);
+async function startMeeting(url: string, o: { agent?: Agent; cwd?: string }) {
+  const c = meetCode(url); if (!c) throw new Error("not a Meet link: " + url);
+  const name = "meet-" + c; let m = mons.find((x) => x.name === name);
+  if (m && !m.ended) return { monitor: m, existing: true };
+  if (m) removeMonitor(m, "rejoining");
+  m = { kind: "meet", meeting: c, url: "https://meet.google.com/" + c, name, space: "meet:" + c, agent: o.agent ?? CFG.meet?.agent, cwd: o.cwd ?? CFG.meet?.cwd ?? HOME, triage: false, created: new Date().toISOString() };
+  mons = [...mons, m]; saveMons();
+  const j = await run(["gchat-meet", "join", m.url!, "--monitor", name], { timeoutMs: 20_000 });
+  if (j.code !== 0) { removeMonitor(m, "join failed"); throw fail("gchat-meet join", j); }
+  if (!isPush(m) && CFG.meet?.openTerminal !== false) openTerminal(m);
+  return { monitor: m, existing: false };
+}
+function meetings() {
+  return mons.filter((m) => m.kind === "meet").map((m) => {
+    const st = readJson(join(MEET_STATE, m.meeting!, "state.json"), {});
+    let alive = false; try { if (st.pid) { process.kill(st.pid, 0); alive = true; } } catch {}
+    const tail = (() => { try { return readFileSync(join(MEET_STATE, m.meeting!, "transcript.jsonl"), "utf8").trim().split("\n").slice(-4).map((l) => JSON.parse(l)); } catch { return []; } })();
+    return { code: m.meeting, url: m.url, monitor: m.name, agent: agentOf(m), session: m.session ?? null, sessionAlive: !!R(m.name).sessionAlive,
+      status: m.ended ? "ended" : alive ? st.status ?? "running" : st.status === "failed" ? "failed" : "starting", error: st.error ?? st.why ?? null,
+      roster: (st.roster ?? []).map((p: any) => p.name), started: st.started ?? (Date.parse(m.created ?? "") || null), ended: m.ended ?? null, recent: tail };
+  });
+}
+
 const started = Date.now();
 function state() {
   return {
@@ -397,10 +464,31 @@ const J = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status
 Bun.serve({
   hostname: "127.0.0.1", port: PORT, idleTimeout: 0,
   async fetch(req) {
+    // Only local tools (no Origin: CLI, widget) and the cradle Chrome extension may talk to the hub; web pages may not.
+    const origin = req.headers.get("origin");
+    const allowedExt = (CFG.extensionIds ?? [EXT_ID]).map((id: string) => "chrome-extension://" + id);
+    const fromExt = !!origin && allowedExt.includes(origin);
+    if ((origin && !fromExt) || (!origin && /cross-site|same-site/.test(req.headers.get("sec-fetch-site") ?? ""))) { log("rejected", req.method, new URL(req.url).pathname, "origin", origin ?? "-"); return new Response("forbidden", { status: 403 }); }
+    const cors: Record<string, string> = fromExt ? { "Access-Control-Allow-Origin": origin!, "Access-Control-Allow-Methods": "GET, POST, OPTIONS", "Access-Control-Allow-Headers": "Content-Type" } : {};
+    if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+    const res = await route(req);
+    for (const [k, v] of Object.entries(cors)) res.headers.set(k, v);
+    return res;
+  },
+});
+async function route(req: Request): Promise<Response> {
+  {
     const u = new URL(req.url); const p = u.pathname.split("/").filter(Boolean).map(decodeURIComponent);
     const m = p[1] ? mons.find((x) => x.name === p[1]) : undefined;
     const body = async () => req.headers.get("content-type")?.includes("json") ? await req.json() : await req.text();
     if (req.method === "GET" && p[0] === "state") return J(state());
+    if (req.method === "GET" && p[0] === "meets") return J({ meetings: meetings() });
+    if (req.method === "POST" && p[0] === "meets" && !p[1]) {
+      const b = await body() as any;
+      try { const r = await startMeeting(String(b.url ?? ""), { agent: AGENTS.includes(b.agent) ? b.agent : undefined, cwd: b.cwd }); return J({ ok: true, code: r.monitor.meeting, monitor: r.monitor.name, existing: r.existing }); }
+      catch (e: any) { return J({ error: String(e?.message ?? e) }, 400); }
+    }
+    if (req.method === "POST" && p[0] === "meets" && p[1] && p[2] === "leave") { const x = await run(["gchat-meet", "leave", p[1]], { timeoutMs: 15_000 }); return J({ ok: x.code === 0, out: x.out.trim() }); }
     if (req.method === "GET" && p[0] === "spaces") {
       const sp = readJson(join(HOME, ".cache/gchat/spaces.json"), []);
       const list = (Array.isArray(sp) ? sp : sp.spaces ?? Object.values(sp)) as any[];
@@ -424,7 +512,11 @@ Bun.serve({
       });
     }
     if (req.method === "POST" && p[0] === "event" && m) {   // other producers (gchat-meet): any non-"message" type, delivered without triage
-      const e = await body() as Ev; push(m.name, { ...e, type: e.type && e.type !== "message" ? e.type : "event", time: e.time ?? new Date().toISOString() }); return J({ ok: true });
+      const e = await body() as Ev;
+      const over = m.kind === "meet" && (e.event === "left" || e.event === "join-failed");
+      if (!(over && !m.session)) push(m.name, { ...e, type: e.type && e.type !== "message" ? e.type : "event", time: e.time ?? new Date().toISOString() });   // a meeting that never reached its agent needs no session
+      if (over && !m.ended) { m.ended = Date.now(); saveMons(); scheduleRemoval(m); }
+      return J({ ok: true });
     }
     if (req.method === "POST" && p[0] === "inject" && m) { const e = await body() as Ev; push(m.name, { type: "message", space: spaceId(m.space), time: new Date().toISOString(), ...e }); return J({ ok: true }); }   // testing
     if (req.method === "PUT" && p[0] === "rules") {
@@ -448,13 +540,11 @@ Bun.serve({
       Object.assign(m, b); saveMons(); syncLoops(); flush(m.name); return J(m);
     }
     if (req.method === "DELETE" && p[0] === "monitors" && m) {
-      R(m.name).waiter?.(JSON.stringify({ type: "superseded", note: "monitor removed" }) + "\n");
-      mons = mons.filter((x) => x !== m); delete rt[m.name]; saveMons(); persist(); syncLoops();
-      try { renameSync(rulesFile(m.name), rulesFile(m.name) + ".removed"); } catch {}
+      removeMonitor(m, "monitor removed");
       return J({ ok: true });
     }
     return J({ error: "not found" }, 404);
-  },
-});
+  }
+}
 syncLoops();
 log("gchat-hub on " + BASE + ", monitors: " + mons.map((m) => m.name).join(", "));

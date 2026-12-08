@@ -3,6 +3,7 @@
 // (stream-json in/out, no tools, no MCP, no settings), fed only the new turns, so each decision skips process start-up
 // and reuses the session's cached context. ANTHROPIC_API_KEY is removed from its environment so the CLI's own login is used.
 import type { MeetConfig } from "./config";
+import { findClaude } from "./config";
 
 export type Turn = { speaker: string; text: string; at: number; ai?: boolean; label?: string };
 export type Decision = { action: "none" | "say" | "task"; say: string; task: string; reason: string; ms?: number; stale?: boolean };
@@ -38,7 +39,7 @@ export function makeDispatcher(cfg: MeetConfig, rules: () => string, log: (...a:
   let proc: ReturnType<typeof Bun.spawn> | null = null, rulesAt = "", decisions = 0, sent = 0;
   let buf = "", waiting: ((r: any) => void) | null = null;
   const env = { ...process.env } as Record<string, string>; delete env.ANTHROPIC_API_KEY; delete env.ANTHROPIC_AUTH_TOKEN;
-  const bin = Bun.which("claude") ?? "claude";
+  const bin = findClaude();
   function start(seed: Turn[]) {
     try { proc?.kill(); } catch {}
     const sys = system(); rulesAt = sys; decisions = 0;

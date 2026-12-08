@@ -34,10 +34,23 @@ Measured on 2026-12-08 with `gchat-meet selftest` (single runs, this machine, EU
 3. `bun install` in the repo (`playwright-core`). The dispatcher needs a logged-in `claude` CLI. Chromium: `bunx playwright-core install chromium` if `~/.cache/ms-playwright` lacks the build. `xvfb-run` is required: Meet rejects headless browsers.
 4. `ln -sf $PWD/bin/gchat-meet ~/.local/bin/`, then `gchat-meet selftest` (TTS, then STT, then two dispatcher decisions).
 
+## Meetings are ad-hoc monitors
+
+Each meeting gets its own temporary monitor `meet-<code>` (`kind: "meet"`) with its own agent session. The agent is `meet.agent`, else `defaultAgent`; the working directory is `meet.cwd`, else `$HOME`. Its rules are `global.md` plus `monitors/meet.md` (shared by all meetings). The dispatcher reads the same files.
+
+Start one with any of:
+- **Widget → Meets tab:** paste a link, pick the agent, click Join. The tab lists meetings with status, participants and the last lines, and has buttons to open the meeting, open the agent session, and take the AI out.
+- **Chromium extension** (`chrome-extension/`): on a Meet tab, one click sends the AI in, and a second click takes it out. The badge shows `…` (joining, admit it in Meet), `ON` (in the call), `!` (failed) or `×` (hub down).
+- `curl -X POST 127.0.0.1:47823/meets -H 'Content-Type: application/json' -d '{"url":"https://meet.google.com/abc-defg-hij","agent":"claude"}'`
+
+The hub (`POST /meets`) creates the monitor and runs `gchat-meet join <url> --monitor meet-<code>`. For a claude monitor it also opens the session in Konsole, in its own systemd scope, unless `meet.openTerminal` is false. Push agents get their session on the first task. When the bot leaves or fails to join, the monitor is marked `ended` and removed after `meet.keepEndedMin` (default 30). Other endpoints: `GET /meets`, `POST /meets/<code>/leave`.
+
+**Installing the extension:** `chrome://extensions` → Developer mode on → Load unpacked → select `chrome-extension/`. Its ID is fixed by the `key` in the manifest (`lkoalbmbjnhhmgkojmpgjppknknmkfmp`). The hub accepts browser requests only from that origin; `config.extensionIds` overrides the list. Requests with any other `Origin`, or cross-site `Sec-Fetch-Site`, get 403, so web pages can't drive the local hub. The CLI and widget send no Origin.
+
 ## Use
 
 ```bash
-gchat-meet join https://meet.google.com/abc-defg-hij --monitor myproject   # detached systemd unit gchat-meet-<code>
+gchat-meet join https://meet.google.com/abc-defg-hij --monitor myproject   # detached systemd unit gchat-meet-<code> (the hub does this for /meets)
 gchat-meet list
 gchat-meet transcript abc-defg-hij -n 30
 gchat-meet say abc-defg-hij "Mám to, posílám odkaz do chatu."

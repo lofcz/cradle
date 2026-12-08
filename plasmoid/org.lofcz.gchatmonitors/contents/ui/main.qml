@@ -15,7 +15,10 @@ PlasmoidItem {
     property var st: null
     property bool hubUp: false
     property var spaces: []
-    property var monitors: st ? st.monitors : []
+    property var monitors: st ? st.monitors.filter(m => m.kind !== "meet") : []
+    property var allMonitors: st ? st.monitors : []
+    property var meets: []
+    readonly property int meetsLive: meets.filter(x => x.status === "in-call" || x.status === "joining" || x.status === "starting").length
     readonly property int listening: monitors.filter(m => m.status === "listening").length
     readonly property int problems: monitors.filter(m => m.status === "offline").length
     readonly property int queued: monitors.reduce((a, m) => a + m.queued, 0)
@@ -63,7 +66,14 @@ PlasmoidItem {
         } else x.send()
     }
     property string errorText: ""
-    function refresh() { api("GET", "/state", undefined, (s, j) => { if (s === 200) st = j; now = Date.now() }) }
+    function refresh() {
+        api("GET", "/state", undefined, (s, j) => { if (s === 200) st = j; now = Date.now() })
+        api("GET", "/meets", undefined, (s, j) => { if (s === 200) meets = j.meetings })
+    }
+    function joinMeet(url, agent) { errorText = ""; api("POST", "/meets", { url: url, agent: agent }, (s, j) => refresh()) }
+    function leaveMeet(code) { api("POST", "/meets/" + encodeURIComponent(code) + "/leave", {}, () => refresh()) }
+    function meetMonitor(x) { return allMonitors.find(m => m.name === x.monitor) }
+    function meetColor(s) { return s === "in-call" ? Kirigami.Theme.positiveTextColor : (s === "joining" || s === "starting") ? Kirigami.Theme.neutralTextColor : s === "failed" ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.disabledTextColor }
     function loadSpaces() { api("GET", "/spaces", undefined, (s, j) => { if (s === 200) spaces = j.spaces.filter(x => x.type !== "DIRECT_MESSAGE" || x.displayName !== "(app DM)") }) }
 
     P5Support.DataSource {
@@ -147,6 +157,7 @@ PlasmoidItem {
                     id: tabs
                     Layout.fillWidth: true
                     PC.TabButton { text: "Monitors" }
+                    PC.TabButton { text: root.meetsLive ? "Meets (" + root.meetsLive + ")" : "Meets" }
                     PC.TabButton { text: "Global rules" }
                     PC.TabButton { text: "Add" }
                 }
@@ -176,6 +187,71 @@ PlasmoidItem {
                         spacing: Kirigami.Units.smallSpacing
                         topMargin: Kirigami.Units.smallSpacing
                         delegate: MonitorDelegate { width: list.width; m: modelData; app: root }
+                    }
+                }
+            }
+
+            // ---------------- meets: one ad-hoc monitor per meeting
+            ColumnLayout {
+                spacing: Kirigami.Units.smallSpacing
+                RowLayout {
+                    Layout.fillWidth: true; Layout.margins: Kirigami.Units.smallSpacing
+                    PC.TextField { id: meetUrl; Layout.fillWidth: true; placeholderText: "Meet link or code (abc-defg-hij)"; onAccepted: joinBtn.clicked() }
+                    PC.ComboBox { id: meetAgent; model: root.agents; Layout.preferredWidth: Kirigami.Units.gridUnit * 6 }
+                    PC.Button { id: joinBtn; text: "Join"; icon.name: "call-start"; enabled: /[a-z]{3}-[a-z]{4}-[a-z]{3}/.test(meetUrl.text)
+                        onClicked: { root.joinMeet(meetUrl.text.trim(), root.agents[meetAgent.currentIndex]); meetUrl.text = "" } }
+                }
+                PC.Label { visible: root.errorText !== ""; text: root.errorText; color: Kirigami.Theme.negativeTextColor; Layout.leftMargin: Kirigami.Units.largeSpacing; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                PlasmaExtras.PlaceholderMessage {
+                    Layout.fillWidth: true; Layout.fillHeight: true
+                    visible: root.meets.length === 0
+                    iconName: "camera-video"
+                    text: "No meetings"
+                    explanation: "Paste a Meet link, or click the cradle button in Chromium on a Meet tab. Someone in the meeting has to admit the AI."
+                }
+                PC.ScrollView {
+                    Layout.fillWidth: true; Layout.fillHeight: true
+                    visible: root.meets.length > 0
+                    contentWidth: availableWidth
+                    ListView {
+                        id: meetList
+                        model: root.meets
+                        spacing: Kirigami.Units.smallSpacing
+                        delegate: Rectangle {
+                            width: meetList.width
+                            implicitHeight: mcol.implicitHeight + Kirigami.Units.largeSpacing
+                            radius: Kirigami.Units.cornerRadius
+                            color: mhover.hovered ? Qt.alpha(Kirigami.Theme.highlightColor, 0.08) : "transparent"
+                            HoverHandler { id: mhover }
+                            ColumnLayout {
+                                id: mcol
+                                anchors { left: parent.left; right: parent.right; top: parent.top; margins: Kirigami.Units.smallSpacing * 1.5 }
+                                spacing: Kirigami.Units.smallSpacing
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Rectangle { width: Kirigami.Units.gridUnit * 0.6; height: width; radius: width / 2; color: root.meetColor(modelData.status)
+                                        SequentialAnimation on opacity { running: modelData.status === "joining" || modelData.status === "starting"; loops: Animation.Infinite; NumberAnimation { to: 0.3; duration: 700 } NumberAnimation { to: 1; duration: 700 } } }
+                                    ColumnLayout {
+                                        spacing: 0; Layout.fillWidth: true
+                                        RowLayout { PC.Label { text: modelData.code; font.bold: true } PC.Label { text: modelData.agent + (modelData.roster.length ? " · " + modelData.roster.join(", ") : ""); color: Kirigami.Theme.disabledTextColor; elide: Text.ElideRight; Layout.fillWidth: true } }
+                                        PC.Label { text: modelData.status + (modelData.started ? " · " + root.ago(modelData.started) : "") + (modelData.error ? " · " + modelData.error : ""); color: root.meetColor(modelData.status); font: Kirigami.Theme.smallFont; elide: Text.ElideRight; Layout.fillWidth: true }
+                                    }
+                                    PC.ToolButton { icon.name: "internet-web-browser"; onClicked: Qt.openUrlExternally(modelData.url); PC.ToolTip.text: "Open the meeting"; PC.ToolTip.visible: hovered }
+                                    PC.ToolButton { icon.name: "utilities-terminal"; enabled: !modelData.sessionAlive && root.meetMonitor(modelData) !== undefined
+                                        onClicked: root.openSession(root.meetMonitor(modelData)); PC.ToolTip.text: modelData.sessionAlive ? "Agent session is open" : "Open the agent session"; PC.ToolTip.visible: hovered }
+                                    PC.ToolButton { icon.name: "call-stop"; visible: modelData.status !== "ended" && modelData.status !== "failed"; onClicked: root.leaveMeet(modelData.code); PC.ToolTip.text: "Take the AI out of the meeting"; PC.ToolTip.visible: hovered }
+                                }
+                                Repeater {
+                                    model: modelData.recent
+                                    PC.Label {
+                                        Layout.fillWidth: true; Layout.leftMargin: Kirigami.Units.gridUnit
+                                        text: "<b>" + modelData.speaker + "</b> " + String(modelData.text).replace(/</g, "&lt;")
+                                        textFormat: Text.StyledText; elide: Text.ElideRight; maximumLineCount: 1
+                                        opacity: modelData.ai ? 0.7 : 1
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

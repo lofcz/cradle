@@ -62,7 +62,7 @@ if (cfg.join.headless === "xvfb" && !process.env.CRADLE_XVFB) {
   process.exit(await p.exited);
 }
 
-const rules = () => { const r = (f: string) => { try { return readFileSync(join(CONF, "monitors", f), "utf8"); } catch { return ""; } }; return r("global.md") + "\n" + (monitor ? r(monitor + ".md") : ""); };
+const rules = () => { const r = (f: string) => { try { return readFileSync(join(CONF, "monitors", f), "utf8"); } catch { return ""; } }; return r("global.md") + "\n" + r("meet.md") + "\n" + (monitor && !monitor.startsWith("meet-") ? r(monitor + ".md") : ""); };
 const dispatcher = makeDispatcher(cfg, rules, log); dispatcher.warm();
 const tts = openTts(cfg.tts, env);
 const transcript: Turn[] = [];

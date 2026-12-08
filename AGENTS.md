@@ -14,7 +14,7 @@ You are setting up or operating cradle. Read only the doc the task needs.
 | You ARE a monitor session (any CLI): protocol | [docs/monitor-protocol.md](docs/monitor-protocol.md) |
 | Reading inbound images/files/Drive docs; sending files | [docs/attachments.md](docs/attachments.md) |
 | Before/after screenshots and videos for reports | [docs/before-after.md](docs/before-after.md) |
-| AI as a voice participant in Google Meet | [docs/meet.md](docs/meet.md) |
+| AI as a voice participant in Google Meet (ad-hoc meeting monitors, widget Meets tab, Chromium extension) | [docs/meet.md](docs/meet.md) |
 | Things that broke before | [docs/gotchas.md](docs/gotchas.md) |
 
 ## Layout on disk (nothing secret is in this repo)
