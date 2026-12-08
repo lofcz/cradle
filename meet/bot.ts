@@ -28,9 +28,9 @@ async function lobby(page: Page, o: Parameters<typeof joinMeet>[0], close: () =>
   const deadline = Date.now() + 90_000; let asked = false;
   while (!asked) {
     if (Date.now() > deadline) throw new Error("join: lobby not reached (see screenshot)");
-    const body = (await page.textContent("body").catch(() => "")) ?? "";
+    const body = (await page.evaluate(() => document.body.innerText).catch(() => "")) ?? "";
     if (/You can't join this video call|Check your meeting code|Invalid video call name/i.test(body)) throw new Error("join: " + (body.match(/You can't join this video call|Check your meeting code|Invalid video call name/i)?.[0]));
-    for (const re of [/^Got it$/i, /^Dismiss$/i, /^Accept all$/i]) { const b = btn(re); if (await visible(b)) await b.click().catch(() => {}); }
+    for (const re of [/^Got it$/i, /^Dismiss$/i, /^Accept all$/i, /^Continue as guest$/i, /^Continue without (microphone|camera|microphone and camera)$/i]) { const b = btn(re); if (await visible(b)) { await b.click().catch(() => {}); o.log("lobby: clicked " + re.source); } }
     const nameBox = page.getByRole("textbox", { name: /your name/i }).first();
     if (await visible(nameBox) && !(await nameBox.inputValue().catch(() => ""))) await nameBox.fill(o.name);
     const camOff = page.locator('[aria-label*="Turn off camera" i]').first(); if (await visible(camOff)) await camOff.click().catch(() => {});
@@ -42,8 +42,10 @@ async function lobby(page: Page, o: Parameters<typeof joinMeet>[0], close: () =>
   const inCall = async () => visible(page.locator('[aria-label*="Leave call" i]').first());
   const until = Date.now() + (o.admitTimeoutMs ?? 10 * 60_000);
   while (!(await inCall())) {
-    const body = (await page.textContent("body").catch(() => "")) ?? "";
-    if (/denied your request|No one responded|You can't join|removed you|Your request to join was declined/i.test(body)) throw new Error("join: not admitted");
+    // visible text only (textContent includes hidden templates)
+    const body = (await page.evaluate(() => document.body.innerText).catch(() => "")) ?? "";
+    const refused = /denied your request|No one responded to your request|You can't join this (video )?call|removed you from the (meeting|call)|request to join was declined/i.exec(body);
+    if (refused) throw new Error("join: not admitted (\"" + refused[0] + "\")");
     if (Date.now() > until) throw new Error("join: not admitted in time");
     await Bun.sleep(1000);
   }

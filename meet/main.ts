@@ -175,7 +175,7 @@ async function end(why: string) {
 process.on("SIGTERM", () => end("stopped"));
 try {
   const { joinMeet } = await import("./bot");
-  bot = await joinMeet({ onSpeaker, shotOnFail: join(dir, "join-failed.png"), url, name: botName, profileDir: profile, headless: cfg.join.headless === true, log, onAudio: (pcm) => stt.write(pcm) });
+  bot = await joinMeet({ onSpeaker, shotOnFail: join(dir, "join-failed-" + new Date().toISOString().slice(11, 19).replace(/:/g, "") + ".png"), url, name: botName, profileDir: profile, headless: cfg.join.headless === true, log, onAudio: (pcm) => stt.write(pcm) });
 } catch (e: any) {
   state.status = "failed"; state.error = String(e?.message ?? e); saveState(); log(state.error);
   try { const { chromium } = await import("playwright-core"); } catch {}
