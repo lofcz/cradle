@@ -74,7 +74,8 @@ CradleFace.defineState("idle", (() => {
         glow: 0.16 * ba * (0.5 - 0.5 * b) + 0.1 * joy,
       };
     },
-    overlay(g, w, c) { // radio-dial ears idly "tuning": a bright pointer drifts on each dial's outer arc (head space)
+    _overlay_off(g, w, c) { // disabled: props that belonged to the old mascot
+     // radio-dial ears idly "tuning": a bright pointer drifts on each dial's outer arc (head space)
       const m = c.mem; if (!m.ph) return;
       const S = c.style, t = c.t, p = m.ph, look = m.cur ? m.cur.px : 0;
       g.globalAlpha = Math.min(1, w * 1.2);

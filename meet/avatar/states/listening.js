@@ -96,7 +96,8 @@
     },
 
     // ear-dial VU rings + lamps (head space, on the outer half of each dial)
-    overlay(g, w, c) {
+    _overlay_off(g, w, c) { // disabled: props that belonged to the old mascot
+    
       const S = c.style, m = c.mem, lv = Math.min(1, (m.lvl || 0) * 1.7), t = c.t, N = 9;
       for (const s of [-1, 1]) {
         g.save(); g.translate(s * 172, 8);

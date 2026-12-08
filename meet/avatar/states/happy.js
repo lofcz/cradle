@@ -88,7 +88,9 @@
       g.restore();
     },
 
-    overlay(g, w, c) { // HEAD space: eye crinkles, cheek gleams, antenna radio rings
+    _overlay_off(g, w, c) { // disabled: props that belonged to the old mascot
+
+     // HEAD space: eye crinkles, cheek gleams, antenna radio rings
       const S = c.style, m = c.mem, R = c.rig; if (m.y === undefined) return;
       const tx = R.turn * 24, aw = clamp01(w * 1.4);
       for (const s of [-1, 1]) {
@@ -112,7 +114,9 @@
       }
     },
 
-    screen(g, w, c) { // SCREEN space, in front: the spark burst on entry and calm twinkles while holding
+    _screen_off(g, w, c) { // disabled: props that belonged to the old mascot
+
+     // SCREEN space, in front: the spark burst on entry and calm twinkles while holding
       const S = c.style, m = c.mem; if (m.y === undefined) return;
       const aw = clamp01(w * 1.5), hx = c.head.x, hy = c.head.y - 30, t = c.t;
       for (const p of m.parts) {
