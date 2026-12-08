@@ -11,7 +11,7 @@ const readJson = (p: string) => { try { return JSON.parse(readFileSync(p, "utf8"
 export function loadEnv(): Record<string, string> {
   const out: Record<string, string> = {};
   try { for (const l of readFileSync(join(CONF, "meet.env"), "utf8").split("\n")) { const m = /^([A-Z0-9_]+)=(.*)$/.exec(l.trim()); if (m) out[m[1]] = m[2].replace(/^["']|["']$/g, ""); } } catch {}
-  for (const [k, v] of Object.entries(process.env)) if (v && !(k in out) && /^(SONIOX|CARTESIA|AZURE|ELEVENLABS|ANTHROPIC)_/.test(k)) out[k] = v;
+  for (const [k, v] of Object.entries(process.env)) if (v && !(k in out) && /^(SONIOX|CARTESIA|AZURE|ELEVENLABS)_/.test(k)) out[k] = v;
   return out;
 }
 // "env:NAME" values are read from meet.env / the environment
@@ -35,7 +35,7 @@ export function loadConfig(): MeetConfig {
     language: m.language ?? "cs",
     stt: { provider: "soniox", model: "stt-rt-v6", languageHints: ["cs", "en"], endpointDelayMs: 1200, diarization: true, ...m.stt },
     tts: { provider: "cartesia", model: "sonic-3.6", voice: "env:CARTESIA_VOICE_ID_MALE", speed: 1, language: m.language ?? "cs", ...m.tts },
-    dispatcher: { model: "claude-haiku-5-5", effort: "low", maxContextTurns: 40, ...m.dispatcher },
+    dispatcher: { model: "haiku", effort: "low", maxContextTurns: 40, ...m.dispatcher },
     join: { headless: "xvfb", leaveWhenAloneMin: 5, ...m.join },
     speech: { silenceBeforeSpeakMs: 700, bargeInMs: 400, ...m.speech },
   };

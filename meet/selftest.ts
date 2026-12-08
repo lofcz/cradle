@@ -23,9 +23,13 @@ export async function selftest(text = "Ahoj, tady Matěj dva nula. Zkouška pře
   await Bun.sleep(500); await stt.close();
   const audioMs = Math.round(bytes.length / 32);
   console.log("stt (" + cfg.stt.provider + "): " + JSON.stringify(heard) + "  endpoint " + (endAt ? (endAt - audioMs) + " ms after audio end" : "none"));
-  const decide = makeDispatcher(cfg, env, () => "");
-  for (const tr of [
+  const disp = makeDispatcher(cfg, () => "", (...a) => console.error(...a));
+  const w0 = Date.now(); await disp.warm(); console.log("dispatcher warm-up (process start + first turn): " + (Date.now() - w0) + " ms");
+  const tr: any[] = [];
+  for (const add of [
     [{ speaker: "S1", text: "Tak jak jsme na tom s tím exportem?", at: 0 }, { speaker: "S2", text: "Myslím, že dobře, zítra to dodělám.", at: 1 }],
-    [{ speaker: "S1", text: cfg.botName + ", můžeš mi prosím najít, kolik stál loni hosting a poslat to do chatu?", at: 0 }],
-  ]) { const d = await decide(tr as any); console.log("dispatcher: " + JSON.stringify(d)); }
+    [{ speaker: "S1", text: cfg.botName + ", můžeš mi prosím najít, kolik stál loni hosting a poslat to do chatu?", at: 2 }],
+    [{ speaker: "S2", text: "Díky. A ty, Petře, máš ten návrh hotový?", at: 3 }],
+  ]) { tr.push(...add); const d = await disp.decide(tr); console.log("dispatcher: " + JSON.stringify(d)); }
+  disp.close();
 }

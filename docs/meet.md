@@ -13,7 +13,8 @@
 ```
 Meet (Chromium in Xvfb) --remote audio, mixed, PCM16 16k--> STT (Soniox stt-rt-v6: diarization + endpoint)
   --settled words, <end>--> turns (S1, S2, ...) --> transcript.jsonl
-  --each finished turn--> dispatcher (claude-haiku-5-5, thinking off, effort low, JSON schema): none | say | task
+  --each finished turn--> dispatcher (claude CLI on the subscription: one long-lived Haiku session per meeting,
+                         stream-json, --json-schema, no tools/MCP/settings, fed only the new turns): none | say | task
        say  --> TTS (Cartesia sonic-3.6, SSE PCM16 24k) --> waits for a pause --> virtual mic
        task --> spoken acknowledgement + gchat-hub POST /event/<monitor> {type:"meet", task, recent, transcript}
                 --> the monitor's session (claude/codex/cx/agy) works, usually through subagents
@@ -24,13 +25,13 @@ A human starting to talk over the AI (6 or more chars of tentative words) stops 
 Measured on 2026-12-08 with `gchat-meet selftest` (single runs, this machine, EU Soniox endpoint):
 - Cartesia first audio: 261 ms.
 - Soniox endpoint: 481 ms after the end of the audio. Transcript exact, Czech, "2.0" kept.
-- Dispatcher: 2.1 s and 2.5 s per decision. This is the slowest link.
+- Dispatcher (persistent `claude -p --model haiku` session): 1.8 s to start the session (paid when the bot joins), then 1.08 s and 1.03 s for two "none" decisions and 2.46 s for a "task" decision (longer output).
 
 ## Setup
 
 1. Secrets: `~/.config/ai-assistant/meet.env` (see [example](../examples/meet.env.example)), chmod 600.
 2. Config: `meet` section of `config.json` ([example](../examples/config.example.json)). `botName` is the display name; `aliases` are what people call it; `stt`, `tts` and `dispatcher` select the providers.
-3. `bun install` in the repo (`playwright-core`, `@anthropic-ai/sdk`). Chromium: `bunx playwright-core install chromium` if `~/.cache/ms-playwright` lacks the build. `xvfb-run` is required: Meet rejects headless browsers.
+3. `bun install` in the repo (`playwright-core`). The dispatcher needs a logged-in `claude` CLI. Chromium: `bunx playwright-core install chromium` if `~/.cache/ms-playwright` lacks the build. `xvfb-run` is required: Meet rejects headless browsers.
 4. `ln -sf $PWD/bin/gchat-meet ~/.local/bin/`, then `gchat-meet selftest` (TTS, then STT, then two dispatcher decisions).
 
 ## Use
@@ -58,7 +59,7 @@ State: `~/.cache/gchat/meet/<code>/` holds `state.json` (pid, control port, stat
 | STT | `soniox` (default `stt-rt-v6`) | diarization and endpointing on the server, wss EU endpoint |
 | STT | `azure` (MAI-Transcribe-2-Streaming) | public preview; needs a Foundry resource (`*.services.ai.azure.com`) with a MAI-Transcribe-2-Streaming deployment (`stt.deployment`). **No server turn detection and no diarization**: the adapter commits on its own energy-based pauses and every turn is speaker "?". |
 | TTS | `cartesia` (default `sonic-3.6`) | SSE, raw PCM16 24 kHz |
-| dispatcher | Claude API, `claude-haiku-5-5` | key from `meet.env` |
+| dispatcher | `claude` CLI, `--model haiku` | runs on the CLI's own login (subscription); `ANTHROPIC_API_KEY` is removed from its environment |
 
 Add a provider by implementing `Stt` in `meet/stt.ts` or `Tts` in `meet/tts.ts` and adding it to the switch.
 
@@ -73,4 +74,4 @@ Add a provider by implementing `Stt` in `meet/stt.ts` or `Tts` in `meet/tts.ts` 
 - Speakers are diarization labels (S1, S2), not names. Mapping them to Meet participant names (DOM active-speaker or caption names) is not built.
 - Meet mixes remote audio server-side into a few streams. The bot mixes those to mono, so overlapping speech is harder for diarization.
 - The Meet UI selectors (lobby buttons, chat box, participant count) were written against the English UI, `--lang=en-US`. The lobby path is verified only up to "Check your meeting code"; admission, speaking, chat and the participant count are unverified until a live test.
-- Dispatcher latency (about 2 s) comes on top of the STT endpoint (about 0.5 s) and TTS first audio (about 0.25 s).
+- Dispatcher latency (about 1 s, about 2.5 s for a task) comes on top of the STT endpoint (about 0.5 s) and TTS first audio (about 0.25 s).

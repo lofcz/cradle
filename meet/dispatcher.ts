@@ -1,10 +1,11 @@
 // Low-latency decider: after each finished turn, does the meeting need the AI right now?
-// Answers with one of: none | say (short spoken reply it can give itself) | task (needs the agent session; may say a short ack first).
-import Anthropic from "@anthropic-ai/sdk";
+// Runs on the Claude subscription through the claude CLI: one long-lived Haiku session per meeting
+// (stream-json in/out, no tools, no MCP, no settings), fed only the new turns, so each decision skips process start-up
+// and reuses the session's cached context. ANTHROPIC_API_KEY is removed from its environment so the CLI's own login is used.
 import type { MeetConfig } from "./config";
 
 export type Turn = { speaker: string; text: string; at: number; ai?: boolean };
-export type Decision = { action: "none" | "say" | "task"; say: string; task: string; reason: string };
+export type Decision = { action: "none" | "say" | "task"; say: string; task: string; reason: string; ms?: number; stale?: boolean };
 
 const SCHEMA = {
   type: "object", additionalProperties: false,
@@ -17,37 +18,71 @@ const SCHEMA = {
   },
 };
 
-export function makeDispatcher(cfg: MeetConfig, env: Record<string, string>, rules: () => string) {
-  const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY });
+export function makeDispatcher(cfg: MeetConfig, rules: () => string, log: (...a: any[]) => void = () => {}) {
   const name = cfg.botName, aka = [name, ...cfg.aliases].join(", ");
   const system = () => [
     "You are the ears of \"" + name + "\", an AI colleague attending a Google Meet call by voice. People may call it: " + aka + ".",
-    "After each finished turn you decide, fast, whether the AI must act right now. Speaking costs the humans' attention: when in doubt, stay silent.",
+    "You receive the meeting as it happens: each user message holds the new turns since the last one (the AI's own lines are marked (AI)). After each, decide fast whether the AI must act right now. Speaking costs the humans' attention: when in doubt, stay silent.",
     "",
     "Choose:",
     "- none: people talk among themselves, think aloud, the turn is unfinished, small talk, or anything not directed at the AI. Also none while a human clearly holds the floor or someone else was asked.",
-    "- say: the AI was addressed and a short spoken answer (one or two sentences) fully handles it right now with what is in the conversation: a greeting, a confirmation, a simple factual answer from the transcript, a clarifying question.",
+    "- say: the AI was addressed and a short spoken answer (one or two sentences) fully handles it right now with what is in the conversation: a greeting, a confirmation, a simple factual answer from what was said, a clarifying question.",
     "- task: the AI was asked to do, find, check, build, look up, summarize or answer something that needs tools, files, the internet or real thought. Put a short spoken acknowledgement in say (for example that it is on it) and a self-contained task description in task.",
     "Never interrupt or talk over people. Never repeat what the AI already said. Address people by name when you know it. Spoken style: no lists, no markdown, no URLs, short sentences, the meeting's language (default " + cfg.language + ").",
-    "Speakers are labelled by diarization (S1, S2, ...) unless a name is known; infer names from the conversation where you can.",
+    "Speakers are labelled by diarization (S1, S2, ...); infer names from the conversation where you can.",
     "",
     "Standing rules from the user (apply them):",
     rules().slice(0, 6000),
   ].join("\n");
-  return async function decide(transcript: Turn[], signal?: AbortSignal): Promise<Decision> {
-    const lines = transcript.slice(-cfg.dispatcher.maxContextTurns).map((t) => (t.ai ? name + " (AI)" : t.speaker) + ": " + t.text).join("\n");
-    const t0 = Date.now();
-    const r = await client.messages.create({
-      model: cfg.dispatcher.model, max_tokens: 1024,
-      thinking: { type: "disabled" } as any,
-      output_config: { effort: cfg.dispatcher.effort ?? "low", format: { type: "json_schema", schema: SCHEMA } } as any,
-      system: system(),
-      messages: [{ role: "user", content: "Meeting transcript so far (oldest first; the last line is the turn that just ended):\n" + lines }],
-    } as any, { signal });
-    const text = r.content.map((b: any) => (b.type === "text" ? b.text : "")).join("");
-    if (r.stop_reason === "refusal") return { action: "none", say: "", task: "", reason: "refused" };
-    const d = JSON.parse(text) as Decision;
-    (d as any).ms = Date.now() - t0;
-    return d;
-  };
+
+  let proc: ReturnType<typeof Bun.spawn> | null = null, rulesAt = "", decisions = 0, sent = 0;
+  let buf = "", waiting: ((r: any) => void) | null = null;
+  const env = { ...process.env } as Record<string, string>; delete env.ANTHROPIC_API_KEY; delete env.ANTHROPIC_AUTH_TOKEN;
+  const bin = Bun.which("claude") ?? "claude";
+  function start(seed: Turn[]) {
+    try { proc?.kill(); } catch {}
+    const sys = system(); rulesAt = sys; decisions = 0;
+    const p = Bun.spawn([bin, "-p", "--model", cfg.dispatcher.model, "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+      "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence",
+      ...(cfg.dispatcher.effort ? ["--effort", cfg.dispatcher.effort] : []), "--json-schema", JSON.stringify(SCHEMA), "--system-prompt", sys],
+      { stdin: "pipe", stdout: "pipe", stderr: "pipe", env, cwd: "/tmp" });
+    proc = p; buf = "";
+    (async () => {
+      const dec = new TextDecoder();
+      for await (const chunk of p.stdout as any as AsyncIterable<Uint8Array>) {
+        buf += dec.decode(chunk, { stream: true }); let i: number;
+        while ((i = buf.indexOf("\n")) >= 0) { const l = buf.slice(0, i); buf = buf.slice(i + 1); let j: any; try { j = JSON.parse(l); } catch { continue; } if (j.type === "result" && waiting) { const w = waiting; waiting = null; w(j); } }
+      }
+      if (waiting) { const w = waiting; waiting = null; w(null); }
+      if (proc === p) proc = null;
+    })();
+    (async () => { const t = await new Response(p.stderr).text(); if (t.trim()) log("dispatcher stderr", t.trim().slice(0, 300)); })();
+    sent = Math.max(0, seed.length);
+    const intro = seed.length ? "Meeting so far (context only, decide nothing yet):\n" + fmt(seed) + "\n\n" : "";
+    return ask(intro + "The meeting is starting. Reply with action none.");
+  }
+  const fmt = (ts: Turn[]) => ts.map((t) => (t.ai ? name + " (AI)" : t.speaker) + ": " + t.text).join("\n");
+  function ask(text: string): Promise<any> {
+    return new Promise((ok) => { waiting = ok; proc!.stdin!.write(JSON.stringify({ type: "user", message: { role: "user", content: text } }) + "\n"); (proc!.stdin as any).flush?.(); });
+  }
+  let chain: Promise<any> = Promise.resolve(), generation = 0;
+  const warm = () => (chain = chain.then(() => start([])).catch((e) => log("dispatcher", String(e))));
+  // decide on everything not yet sent; a newer call makes older results stale
+  function decide(transcript: Turn[]): Promise<Decision> {
+    const my = ++generation;
+    const run = async (): Promise<Decision> => {
+      if (!proc || rulesAt !== system() || decisions >= 80) await start(transcript.slice(Math.max(0, transcript.length - cfg.dispatcher.maxContextTurns), Math.max(0, transcript.length - 1)));
+      if (sent > transcript.length) sent = transcript.length;
+      const fresh = transcript.slice(sent); if (!fresh.length) return { action: "none", say: "", task: "", reason: "nothing new" };
+      sent = transcript.length; decisions++;
+      const t0 = Date.now();
+      const r = await ask("New turns:\n" + fmt(fresh));
+      if (!r) throw new Error("dispatcher session ended");
+      const d: Decision = r.structured_output ?? JSON.parse(String(r.result ?? "{}").match(/\{[\s\S]*\}/)?.[0] ?? "{}");
+      d.ms = Date.now() - t0; d.stale = my !== generation;
+      return { action: d.action ?? "none", say: d.say ?? "", task: d.task ?? "", reason: d.reason ?? "", ms: d.ms, stale: d.stale };
+    };
+    const p = chain.then(run, run); chain = p.catch(() => {}); return p;
+  }
+  return { decide, warm, close: () => { try { proc?.kill(); } catch {} } };
 }

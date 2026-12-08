@@ -138,8 +138,10 @@ const binOf = (a: Agent) => a === "claude" ? claudeBin() : (Bun.which(a) ?? join
 const DEFAULT_ARGS: Record<Agent, string[]> = { claude: [], codex: ["-s", "danger-full-access"], cx: ["-s", "danger-full-access"], agy: ["--dangerously-skip-permissions"] };
 const argsOf = (m: Mon): string[] => m.agentArgs ?? CFG.agentArgs?.[agentOf(m)] ?? DEFAULT_ARGS[agentOf(m)];
 const daemonArgs = (a: Agent) => a === "cx" ? ["--remote", "unix://"] : [];   // the cx launcher adds --no-daemon unless --remote is given
+// agent CLIs run on their own logins (subscriptions), never on an API key that happens to be in the environment
+const CLI_ENV = (() => { const e = { ...process.env } as Record<string, string>; delete e.ANTHROPIC_API_KEY; delete e.ANTHROPIC_AUTH_TOKEN; return e; })();
 async function run(c: string[], o: { stdin?: string; cwd?: string; timeoutMs?: number } = {}) {
-  const p = Bun.spawn(c, { stdin: o.stdin !== undefined ? new Blob([o.stdin]) : "ignore", stdout: "pipe", stderr: "pipe", cwd: o.cwd && existsSync(o.cwd) ? o.cwd : HOME });
+  const p = Bun.spawn(c, { env: CLI_ENV, stdin: o.stdin !== undefined ? new Blob([o.stdin]) : "ignore", stdout: "pipe", stderr: "pipe", cwd: o.cwd && existsSync(o.cwd) ? o.cwd : HOME });
   const kill = o.timeoutMs ? setTimeout(() => p.kill(), o.timeoutMs) : undefined;
   const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
   const code = await p.exited; clearTimeout(kill);

@@ -3,7 +3,6 @@
  "private": true,
  "type": "module",
  "dependencies": {
-  "@anthropic-ai/sdk": "^1.18.0",
   "playwright-core": "1.65.2"
  }
 }

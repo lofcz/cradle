@@ -63,7 +63,7 @@ if (cfg.join.headless === "xvfb" && !process.env.CRADLE_XVFB) {
 }
 
 const rules = () => { const r = (f: string) => { try { return readFileSync(join(CONF, "monitors", f), "utf8"); } catch { return ""; } }; return r("global.md") + "\n" + (monitor ? r(monitor + ".md") : ""); };
-const decide = makeDispatcher(cfg, env, rules);
+const dispatcher = makeDispatcher(cfg, rules, log); dispatcher.warm();
 const tts = openTts(cfg.tts, env);
 const transcript: Turn[] = [];
 const addTurn = (t: Turn) => { transcript.push(t); if (transcript.length > 500) transcript.splice(0, 100); appendFileSync(TRANSCRIPT, JSON.stringify(t) + "\n"); };
@@ -93,12 +93,10 @@ const stt = await openStt(cfg.stt, env, {
 });
 
 // ---- deciding (latest turn wins; an older decision in flight is dropped)
-let inflight: AbortController | null = null;
 async function dispatch() {
-  inflight?.abort(); const ac = new AbortController(); inflight = ac;
   try {
-    const d = await decide(transcript, ac.signal);
-    if (ac.signal.aborted) return;
+    const d = await dispatcher.decide(transcript);
+    if (d.stale) { log("decide", d.action, "(stale, newer turns pending)"); if (d.action !== "task") return; }
     log("decide", d.action, (d as any).ms + "ms", d.reason);
     if (d.action === "none") return;
     if (d.say) say(d.say);
@@ -109,7 +107,7 @@ async function dispatch() {
         type: "meet", meeting: code, task: d.task, said: d.say, recent, transcript: TRANSCRIPT,
         reply: "gchat-meet say " + code + " \"<short spoken answer>\"", chat: "gchat-meet chat " + code + " \"<text or link>\"" }) }).catch((e) => log("hub", String(e)));
     }
-  } catch (e: any) { if (!ac.signal.aborted) log("decide error", String(e?.message ?? e).slice(0, 200)); }
+  } catch (e: any) { log("decide error", String(e?.message ?? e).slice(0, 200)); }
 }
 
 // ---- speaking: one line at a time, only into a pause; a human talking over it stops it
@@ -148,7 +146,7 @@ state.port = server.port; saveState();
 let bot: Awaited<ReturnType<typeof import("./bot").joinMeet>> | null = null;
 async function end(why: string) {
   log("leaving:", why); state.status = "ended"; state.ended = Date.now(); state.why = why; saveState();
-  await bot?.leave().catch(() => {}); await stt.close().catch(() => {});
+  await bot?.leave().catch(() => {}); await stt.close().catch(() => {}); dispatcher.close();
   if (monitor) await fetch(HUB + "/event/" + monitor, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type: "meet", meeting: code, event: "left", why, transcript: TRANSCRIPT, turns: transcript.length }) }).catch(() => {});
   process.exit(0);
 }
