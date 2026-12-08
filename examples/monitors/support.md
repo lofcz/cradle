@@ -1,0 +1,3 @@
+- Project: /home/you/src/support.
+- When a task is done: commit and push to production. Pushing is allowed only in this repo, nowhere else.
+- Direct messages to the app come to this monitor.

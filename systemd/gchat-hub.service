@@ -1,0 +1,12 @@
+[Unit]
+Description=gchat-hub: Google Chat monitors for Claude sessions
+After=network-online.target
+
+[Service]
+ExecStart=%h/.bun/bin/bun %h/.local/bin/gchat-hub serve
+Environment=PATH=%h/.local/bin:%h/.bun/bin:/usr/local/bin:/usr/bin:/bin
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

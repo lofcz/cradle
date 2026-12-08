@@ -1,0 +1,11 @@
+{
+ "appServiceAccount": "chat-app@YOUR_PROJECT.iam.gserviceaccount.com",
+ "appTopic": "projects/YOUR_PROJECT/topics/gchat-app-events",
+ "appSubscription": "projects/YOUR_PROJECT/subscriptions/gchat-app-sub",
+ "staticRepo": "YOUR_GH_USER/static",
+ "staticBranch": "master",
+ "aiName": "Assistant 2.0",
+ "aiNicknames": "2.0, bot, AI",
+ "trigger": "\\b2\\.0\\b",
+ "addressed": "\\b2\\.0\\b|\\bbot\\b|\\bai\\b|claude"
+}

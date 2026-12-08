@@ -1,0 +1,8 @@
+# secrets and local state never belong here
+*.json
+!examples/*.json
+!plasmoid/**/metadata.json
+!package.json
+.env
+node_modules/
+*.removed

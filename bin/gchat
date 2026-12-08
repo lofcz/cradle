@@ -1,0 +1,480 @@
+#!/usr/bin/env bun
+// gchat — Google Chat proxy: read, search, write (as the AI webhook or as you), react, download.
+// Auth: own login (gchat login, automatic when needed; Violentmonkey "gchat sign-in" fills the browser form).
+// Config: ~/.config/ai-assistant/{webhooks.json,aliases.json}; cache: ~/.cache/gchat/.
+import { mkdirSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+const HOME = homedir();
+const CONF = join(HOME, ".config/ai-assistant");
+const CACHE = join(HOME, ".cache/gchat");
+mkdirSync(CACHE, { recursive: true });
+const API = "https://chat.googleapis.com/v1/";
+const readJson = (p: string, d: any = {}) => { try { return JSON.parse(readFileSync(p, "utf8")); } catch { return d; } };
+const writeJson = (p: string, v: unknown) => writeFileSync(p, JSON.stringify(v, null, 1), { mode: 0o600 });
+// Deployment-specific identities: ~/.config/ai-assistant/config.json (see examples/config.example.json).
+const CFG = readJson(join(CONF, "config.json"));
+const need = (k: string) => { if (!CFG[k]) throw new Error("missing \"" + k + "\" in " + join(CONF, "config.json")); return CFG[k] as string; };
+
+// gchat's own login (Workspace scopes, no cloud-platform) lives in ~/.config/ai-assistant/login.json.
+// It is created and renewed by `gchat login` (browser + Violentmonkey) whenever a command needs it:
+// missing, rejected by Google, or older than the lifetime we observed the last time Google rejected one.
+const LOGIN = join(CONF, "login.json");
+const LOCK = join(CACHE, "login.lock");
+function runLogin(reason: string) {
+  if (existsSync(LOCK) && Date.now() - Bun.file(LOCK).lastModified < 200_000) {
+    process.stderr.write("gchat: waiting for a sign-in in progress…\n");
+    while (existsSync(LOCK) && Date.now() - Bun.file(LOCK).lastModified < 200_000) Bun.sleepSync(1000);
+    return;
+  }
+  process.stderr.write("gchat: " + reason + ", signing in…\n");
+  writeFileSync(LOCK, String(process.pid));
+  try {
+    const p = Bun.spawnSync([process.execPath, process.argv[1], "login"], { stdout: "pipe", stderr: "pipe" });
+    process.stderr.write(p.stdout.toString() + p.stderr.toString());
+    if (p.exitCode !== 0) throw new Error("sign-in failed");
+  } finally { try { require("node:fs").unlinkSync(LOCK); } catch {} }
+}
+// The Chat app's identity: the service account behind it, impersonated with the ADC login (token creator role).
+const APP_SA = CFG.appServiceAccount as string | undefined;
+async function appToken(): Promise<string> {
+  if (!APP_SA) throw new Error("no Chat app configured (appServiceAccount)");
+  const p = join(CACHE, "app-token.json"); const c = readJson(p, null);
+  if (c && c.exp > Date.now() + 60_000) return c.token;
+  const adc = (await new Response(Bun.spawn(["gcloud", "auth", "application-default", "print-access-token"], { stdout: "pipe", stderr: "ignore" }).stdout).text()).trim();
+  const r = await fetch("https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/" + APP_SA + ":generateAccessToken", { method: "POST", headers: { Authorization: "Bearer " + adc, "Content-Type": "application/json" }, body: JSON.stringify({ scope: ["https://www.googleapis.com/auth/chat.bot"] }) });
+  const j = await r.json() as any; if (!j.accessToken) throw new Error("app token: " + JSON.stringify(j).slice(0, 200));
+  writeJson(p, { token: j.accessToken, exp: Date.parse(j.expireTime) }); return j.accessToken;
+}
+// Card buttons of the add-on app route their clicks to its Pub/Sub topic.
+const APP_TOPIC = CFG.appTopic as string;
+async function appApi(path: string, init: RequestInit) {
+  const x = await fetch(API + path, { ...init, headers: { Authorization: "Bearer " + (await appToken()), "Content-Type": "application/json" } });
+  if (!x.ok) throw new Error(x.status + " " + (await x.text())); return x.json() as any;
+}
+function pollCard(poll: any) {
+  const voters = (i: number) => Object.values(poll.votes as Record<string, any>).filter((v) => v.option === i).map((v) => v.name.split(" ")[0]);
+  const total = Object.keys(poll.votes).length;
+  const widgets = poll.options.flatMap((o: string, i: number) => {
+    const names = voters(i); const bar = total ? "▰".repeat(Math.round((names.length / total) * 10)).padEnd(10, "▱") : "▱".repeat(10);
+    return [{ decoratedText: { topLabel: o, text: bar + "  " + names.length + (names.length ? " · " + names.join(", ") : ""),
+      button: { text: "Hlasovat", onClick: { action: { function: APP_TOPIC, parameters: [{ key: "action", value: "vote" }, { key: "id", value: poll.id }, { key: "option", value: String(i) }] } } } } }];
+  });
+  return { cardId: poll.id, card: { header: { title: "📊 " + poll.question, subtitle: total + (total === 1 ? " hlas" : total < 5 && total ? " hlasy" : " hlasů") }, sections: [{ widgets }] } };
+}
+async function token(retried = false): Promise<string> {
+  const cached = readJson(join(CACHE, "token.json"), null);
+  let login = readJson(LOGIN, null);
+  if (cached && cached.exp > Date.now() + 60_000 && cached.login === login?.loggedInAt) return cached.token;
+  if (!login?.refresh_token) { runLogin("no login yet"); login = readJson(LOGIN, null); }
+  else if (login.lifetimeMs && Date.now() - login.loggedInAt > login.lifetimeMs * 0.9) { runLogin("login about to expire"); login = readJson(LOGIN, null); }
+  if (!login?.refresh_token) throw new Error("not signed in (run: gchat login)");
+  const r = await fetch("https://oauth2.googleapis.com/token", { method: "POST", body: new URLSearchParams({
+    client_id: login.client_id, client_secret: login.client_secret, refresh_token: login.refresh_token, grant_type: "refresh_token" }) });
+  const j: any = await r.json();
+  if (!j.access_token) {
+    if (retried || !/invalid_grant|invalid_rapt|rapt_required|unauthorized/.test(JSON.stringify(j))) throw new Error("Token refresh failed: " + JSON.stringify(j));
+    // Remember how long this login lived, so the next one is renewed before it runs out.
+    if (login.loggedInAt) writeJson(LOGIN, { ...login, lifetimeMs: Date.now() - login.loggedInAt });
+    runLogin("login expired");
+    return token(true);
+  }
+  writeJson(join(CACHE, "token.json"), { token: j.access_token, exp: Date.now() + j.expires_in * 1000, login: login.loggedInAt });
+  return j.access_token;
+}
+async function api(path: string, init: RequestInit = {}): Promise<any> {
+  const r = await fetch(path.startsWith("http") ? path : API + path, { ...init, headers: { Authorization: "Bearer " + (await token()), "Content-Type": "application/json", ...(init.headers ?? {}) } });
+  const t = await r.text();
+  if (r.status === 401 && !(init as any).__retried) { writeJson(join(CACHE, "token.json"), {}); return api(path, { ...init, __retried: true } as any); }
+  if (!r.ok) throw new Error(r.status + " " + t.slice(0, 500));
+  return t ? JSON.parse(t) : {};
+}
+async function all(path: string, key: string, max = Infinity): Promise<any[]> {
+  const out: any[] = []; let pageToken = "";
+  do {
+    const sep = path.includes("?") ? "&" : "?";
+    const j = await api(path + sep + "pageSize=" + Math.min(1000, max) + (pageToken ? "&pageToken=" + encodeURIComponent(pageToken) : ""));
+    out.push(...(j[key] ?? [])); pageToken = j.nextPageToken ?? "";
+  } while (pageToken && out.length < max);
+  return out.slice(0, max);
+}
+
+// ---- spaces + names ----
+type Space = { id: string; name: string; type: string; last?: string };
+async function spaces(refresh = false): Promise<Space[]> {
+  const p = join(CACHE, "spaces.json");
+  const c = readJson(p, null);
+  if (!refresh && c && c.at > Date.now() - 6 * 3600_000) return c.spaces;
+  const list = await all("spaces", "spaces");
+  // Unnamed spaces (DMs) are named after the other people who wrote there; "me" is whoever writes in most of them.
+  const recent = new Map<string, any[]>();
+  await Promise.all(list.filter((s: any) => !s.displayName).map(async (s: any) => {
+    const j = await api(s.name + "/messages?orderBy=createTime%20desc&pageSize=50").catch(() => ({}));
+    recent.set(s.name, j.messages ?? []);
+  }));
+  const seenIn = new Map<string, number>();
+  for (const msgs of recent.values()) for (const n of new Set(msgs.map((m: any) => m.sender?.name))) seenIn.set(n, (seenIn.get(n) ?? 0) + 1);
+  const me = [...seenIn.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+  const out: Space[] = list.map((s: any) => {
+    let name = s.displayName;
+    if (!name) {
+      const others = [...new Set((recent.get(s.name) ?? []).filter((m: any) => m.sender?.name !== me && m.sender?.displayName).map((m: any) => m.sender.displayName))];
+      name = others.join(", ") || (s.singleUserBotDm ? "(app DM)" : "(DM, no messages)");
+    }
+    return { id: s.name, name, type: s.spaceType, last: s.lastActiveTime };
+  });
+  out.sort((a, b) => (b.last ?? "").localeCompare(a.last ?? ""));
+  writeJson(p, { at: Date.now(), spaces: out });
+  return out;
+}
+const norm = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+async function resolve(q: string): Promise<Space> {
+  if (/^spaces\//.test(q)) return { id: q, name: q, type: "" };
+  const aliases = readJson(join(CONF, "aliases.json"));
+  if (aliases[q]) return { id: aliases[q], name: q, type: "" };
+  const ss = await spaces();
+  const hit = ss.find((s) => norm(s.name) === norm(q)) ?? ss.filter((s) => norm(s.name).includes(norm(q)))[0];
+  if (!hit) throw new Error("No space matches '" + q + "'. Try: gchat spaces");
+  return hit;
+}
+const msgName = (space: string, id: string) => (id.includes("/") ? id : space + "/messages/" + (id.includes(".") ? id : id + "." + id));
+const shortThread = (t?: string) => t?.split("/").pop() ?? "";
+const fullThread = (space: string, t: string) => (t.includes("/") ? t : space + "/threads/" + t);
+
+// ---- mentions ----
+// "@Full Name" in an outgoing message becomes a real tag (<users/ID>) for anyone who has written in the space.
+async function mentions(space: string, text: string): Promise<string> {
+  const file = join(CACHE, "people.json");
+  const people: Record<string, string> = readJson(file, {});
+  const known = () => Object.keys(people).filter((n) => text.includes("@" + n));
+  const strip = (s: string) => s.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
+  const wanted = [...text.matchAll(/@([\p{Lu}][\p{L}.-]*(?: [\p{Lu}][\p{L}.-]*)*)/gu)].map((m) => m[1]);
+  if (wanted.some((w) => !Object.keys(people).some((n) => w.startsWith(n)))) {
+    const recent = await all(space + "/messages?orderBy=" + encodeURIComponent("createTime desc"), "messages", 1000);
+    for (const m of recent) if (m.sender?.displayName && m.sender?.type === "HUMAN") people[m.sender.displayName] = m.sender.name;
+    writeJson(file, people);
+  }
+  for (const n of known().sort((a, b) => b.length - a.length)) text = text.split("@" + n).join("<" + people[n] + ">");
+  // first-name only ("@Andrej") when it is unambiguous
+  for (const w of [...text.matchAll(/@([\p{Lu}][\p{L}]+)/gu)].map((m) => m[1])) {
+    const hits = Object.keys(people).filter((n) => strip(n.split(" ")[0]) === strip(w));
+    if (hits.length === 1) text = text.replace("@" + w, "<" + people[hits[0]] + ">");
+  }
+  return text;
+}
+
+// ---- media ----
+// Images in messages are fetched once into ~/.cache/gchat/media and shown as local paths; other files are listed by name (gchat download fetches them).
+const MEDIA = join(CACHE, "media");
+const mediaPaths = new Map<string, string[]>();
+async function fetchImages(msgs: any[]) {
+  if (noMedia) return;
+  const jobs: Promise<void>[] = [];
+  for (const m of msgs) for (const [i, a] of (m.attachment ?? []).entries()) {
+    if (!a.attachmentDataRef?.resourceName || !String(a.contentType ?? "").startsWith("image/")) continue;
+    const ext = (String(a.contentType).split("/")[1] ?? "img").replace("jpeg", "jpg").replace(/[^a-z0-9]/g, "");
+    const dir = join(MEDIA, m.name.split("/")[1]);
+    const file = join(dir, m.name.split("/").pop().split(".")[0] + "-" + i + "." + ext);
+    const list = mediaPaths.get(m.name) ?? []; list[i] = file; mediaPaths.set(m.name, list);
+    if (existsSync(file)) continue;
+    jobs.push((async () => {
+      mkdirSync(dir, { recursive: true });
+      const r = await fetch(API + "media/" + a.attachmentDataRef.resourceName + "?alt=media", { headers: { Authorization: "Bearer " + (await token()) } });
+      if (r.ok) await Bun.write(file, await r.arrayBuffer()); else list[i] = "";
+    })().catch(() => { list[i] = ""; }));
+  }
+  await Promise.all(jobs);
+}
+
+// ---- formatting ----
+function fmt(m: any, opts: { thread?: boolean } = {}) {
+  const at = new Date(m.createTime).toLocaleString("cs-CZ", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }).replace(/\s/g, " ");
+  const who = (m.sender?.displayName ?? m.sender?.name ?? "?") + (m.sender?.type === "BOT" ? " [AI]" : "");
+  const local = mediaPaths.get(m.name) ?? [];
+  const att = (m.attachment ?? []).map((a: any, i: number) => local[i] ? "img " + local[i] : (a.driveDataRef ? "drive " : "") + a.contentName).join(", ");
+  const quote = m.quotedMessageMetadata ? " ↩" : "";
+  const th = opts.thread !== false && m.thread?.name && m.thread.name !== m.name?.replace(/messages\/([^.]+)\..*/, "threads/$1") ? " t:" + shortThread(m.thread.name) : "";
+  const id = m.name.split("/").pop().replace(/^([^.]+)\.\1$/, "$1");
+  return "[" + at + "] " + who + quote + ": " + (m.text ?? m.fallbackText ?? (m.cardsV2 ? "(card)" : "")).trim() + (att ? "  [att: " + att + "]" : "") + "  ·" + id + th;
+}
+
+// ---- commands ----
+const args = process.argv.slice(2);
+const flag = (n: string, d?: string) => { let i = args.indexOf("--" + n); if (i < 0 && n.length === 1) i = args.indexOf("-" + n); if (i < 0) return d; const v = args[i + 1]; args.splice(i, 2); return v; };
+const bool = (n: string) => { const i = args.indexOf("--" + n); if (i < 0) return false; args.splice(i, 1); return true; };
+const sinceOf = (s?: string) => { if (!s) return undefined; const m = /^(\d+)([hdm])$/.exec(s); if (m) return new Date(Date.now() - +m[1] * { h: 3600e3, d: 86400e3, m: 60e3 }[m[2] as "h"]).toISOString(); return new Date(s).toISOString(); };
+const asJson = bool("json");
+const noMedia = bool("no-media");
+const cmd = args.shift();
+
+async function read(q: string, o: { n?: number; thread?: string; isNew?: boolean; since?: string }) {
+  const s = await resolve(q);
+  const state = readJson(join(CACHE, "read-state.json"));
+  const since = o.isNew ? state[s.id] : sinceOf(o.since);
+  const filters = [since && 'createTime > "' + since + '"', o.thread && "thread.name = " + fullThread(s.id, o.thread)].filter(Boolean).join(" AND ");
+  const desc = await all(s.id + "/messages?orderBy=createTime%20desc" + (filters ? "&filter=" + encodeURIComponent(filters) : ""), "messages", since ? 2000 : (o.n ?? 30));
+  const msgs = desc.reverse();
+  if (msgs.length) { state[s.id] = msgs[msgs.length - 1].createTime; writeJson(join(CACHE, "read-state.json"), state); }
+  await fetchImages(msgs);
+  if (asJson) return console.log(JSON.stringify(msgs.map((m: any) => mediaPaths.has(m.name) ? { ...m, localImages: mediaPaths.get(m.name) } : m)));
+  console.log("# " + s.name + " (" + s.id + ") — " + msgs.length + " messages" + (since ? " since " + since : ""));
+  for (const m of msgs) console.log(fmt(m, { thread: !o.thread }));
+}
+async function main() {
+  switch (cmd) {
+    case "spaces": {
+      const ss = await spaces(bool("refresh"));
+      const aliases = readJson(join(CONF, "aliases.json"));
+      const rev = Object.fromEntries(Object.entries(aliases).map(([k, v]) => [v, k]));
+      if (asJson) return console.log(JSON.stringify(ss));
+      for (const s of ss) console.log((s.last ?? "").slice(0, 10) + "  " + s.type.padEnd(14) + " " + s.name + (rev[s.id] ? "  (" + rev[s.id] + ")" : "") + "  " + s.id);
+      return;
+    }
+    case "alias": { // gchat alias <name> <space query>
+      const [name, ...q] = args; const s = await resolve(q.join(" "));
+      const p = join(CONF, "aliases.json"); const a = readJson(p); a[name] = s.id; mkdirSync(CONF, { recursive: true }); writeJson(p, a);
+      return console.log(name + " → " + s.id + " (" + s.name + ")");
+    }
+    case "thread": { const sp = args.shift()!; const t = args.shift()!; return read(sp, { thread: t, n: 1000 }); }
+    case "read": { const sp = args.shift()!; return read(sp, { n: +(flag("n") ?? flag("limit") ?? 30), thread: flag("thread"), isNew: bool("new"), since: flag("since") }); }
+    case "search": { // gchat search <text> [--space s] [--since 7d]
+      const space = flag("space"); const since = sinceOf(flag("since") ?? "30d"); const q = norm(args.join(" "));
+      const targets = space ? [await resolve(space)] : (await spaces()).filter((s) => !s.last || s.last >= since!);
+      const hits: string[] = [];
+      await Promise.all(targets.map(async (s) => {
+        const msgs = await all(s.id + "/messages?filter=" + encodeURIComponent('createTime > "' + since + '"'), "messages", 5000).catch(() => []);
+        const found = msgs.filter((m: any) => norm(m.text ?? "").includes(q));
+        await fetchImages(found);
+        for (const m of found) hits.push("{" + s.name + "} " + fmt(m));
+      }));
+      hits.sort((a, b) => a.localeCompare(b)); return console.log(hits.join("\n") || "no matches");
+    }
+    case "send": { // gchat send <space> [--as ai|me] [--thread T] text|-
+      const s = await resolve(args.shift()!);
+      const as = flag("as", "ai"); const thread = flag("thread");
+      const dryRun = bool("dry");
+      const files: string[] = []; // --file/--image, repeatable, each may list several paths separated by commas
+      for (const n of ["file", "image"]) for (let v = flag(n); v !== undefined; v = flag(n)) files.push(...v.split(",").filter(Boolean));
+      let text = args.length ? args.join(" ") : await Bun.stdin.text();
+      if (text.includes("@")) text = await mentions(s.id, text);
+      if (dryRun) return console.log(text);
+      const body: any = { text };
+      // Attachments (--file, any type, repeatable). As you: real Chat uploads. As the AI (app or webhook can't upload):
+      // the file is published to the public staticRepo (config.json) and shown in a card — pictures inline, anything else as a link.
+      const publish = async (p: string) => {
+        const f = Bun.file(p); if (!(await f.exists())) throw new Error("no such file: " + p);
+        const name = p.split("/").pop()!.replace(/[^\w.-]+/g, "-"); const day = new Date().toISOString().slice(0, 10);
+        const path = "img/ai/chat/" + day + "/" + Date.now().toString(36) + "-" + name;
+        const content = Buffer.from(await f.arrayBuffer()).toString("base64");
+        const gh = Bun.spawn(["gh", "api", "-X", "PUT", "repos/" + need("staticRepo") + "/contents/" + path, "--input", "-"], { stdin: new Blob([JSON.stringify({ message: "chat: " + name, content })]), stdout: "pipe", stderr: "pipe" });
+        const [out, err, code] = [await new Response(gh.stdout).text(), await new Response(gh.stderr).text(), await gh.exited];
+        if (code !== 0) throw new Error("publish " + p + ": " + (err || out).slice(0, 300));
+        return { name, mime: f.type || "application/octet-stream", url: "https://raw.githubusercontent.com/" + need("staticRepo") + "/" + (CFG.staticBranch ?? "master") + "/" + path };
+      };
+      const upload = async () => { const out: any[] = []; const tok = await token(); for (const p of files) {
+        const f = Bun.file(p); if (!(await f.exists())) throw new Error("no such file: " + p);
+        const name = p.split("/").pop()!; const b = "gchatatt" + Date.now();
+        const payload = new Blob(["--" + b + "\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n" + JSON.stringify({ filename: name }) + "\r\n--" + b + "\r\nContent-Type: " + (f.type || "application/octet-stream") + "\r\n\r\n", await f.arrayBuffer(), "\r\n--" + b + "--"]);
+        const x = await fetch("https://chat.googleapis.com/upload/v1/" + s.id + "/attachments:upload?uploadType=multipart", { method: "POST", headers: { Authorization: "Bearer " + tok, "Content-Type": "multipart/related; boundary=" + b }, body: payload });
+        if (!x.ok) throw new Error("upload " + p + ": " + x.status + " " + (await x.text()).slice(0, 300));
+        out.push(await x.json()); } return out; };
+      if (files.length && as !== "ai") body.attachment = await upload();
+      if (files.length && as === "ai") {
+        const widgets: any[] = [];
+        for (const p of files) {
+          const { name, mime, url } = await publish(p);
+          if (mime.startsWith("image/")) widgets.push({ image: { imageUrl: url, altText: name, onClick: { openLink: { url } } } });
+          else widgets.push({ decoratedText: { startIcon: { materialIcon: { name: mime.startsWith("video/") ? "movie" : mime.startsWith("audio/") ? "music_note" : "description" } }, text: name, button: { text: mime.startsWith("video/") || mime.startsWith("audio/") ? "Přehrát" : "Otevřít", onClick: { openLink: { url } } } } });
+        }
+        body.cardsV2 = [{ cardId: "files", card: { sections: [{ widgets }] } }];
+      }
+      let url: string;
+      if (as === "ai") {
+        // the Chat app (taggable); the space's webhook only when the app is not in it
+        const app = await appToken().catch(() => null);
+        if (app) {
+          const u = API + s.id + "/messages" + (thread ? "?messageReplyOption=REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD" : "");
+          if (thread) body.thread = { name: fullThread(s.id, thread) };
+          const x = await fetch(u, { method: "POST", headers: { Authorization: "Bearer " + app, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+          if (x.ok) { const r = await x.json() as any; return console.log(r.name + "  t:" + shortThread(r.thread?.name)); }
+          if (![403, 404].includes(x.status)) throw new Error(x.status + " " + (await x.text()));
+          delete body.thread;
+        }
+        const hook = readJson(join(CONF, "webhooks.json"))[s.id];
+        if (!hook) throw new Error("No AI webhook for " + s.name + " (" + s.id + "); add one in ~/.config/ai-assistant/webhooks.json or use --as me");
+        url = hook;
+      } else url = API + s.id + "/messages";
+      if (thread) { body.thread = { name: fullThread(s.id, thread) }; url += (url.includes("?") ? "&" : "?") + "messageReplyOption=REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD"; }
+      const r = as === "ai"
+        ? await fetch(url, { method: "POST", headers: { "Content-Type": "application/json; charset=UTF-8" }, body: JSON.stringify(body) }).then(async (x) => { if (!x.ok) throw new Error(x.status + " " + (await x.text())); return x.json(); })
+        : await api(url, { method: "POST", body: JSON.stringify(body) });
+      return console.log(r.name + "  t:" + shortThread(r.thread?.name));
+    }
+    case "card": { // gchat card <space> --title T [--text X] --buttons "Nasadit=approve,Ne=reject" [--id key] [--thread T]  — as the app; clicks come back to the watcher as {app:true, kind:"buttonClickedPayload", params}
+      const s = await resolve(args.shift()!); const thread = flag("thread"); const key = flag("id", "")!;
+      const text = flag("text") ?? args.join(" ");
+      const buttons = (flag("buttons", "Nasadit=approve,Ne=reject")!).split(",").map((b) => { const [label, action] = b.split("="); return { text: label, onClick: { action: { function: APP_TOPIC, parameters: [{ key: "action", value: action }, { key: "id", value: key }] } } }; });
+      const body: any = { cardsV2: [{ cardId: key || "card", card: { header: { title: flag("title", "")! }, sections: [{ widgets: [...(text ? [{ textParagraph: { text } }] : []), { buttonList: { buttons } }] }] } }] };
+      if (thread) body.thread = { name: fullThread(s.id, thread) };
+      const r = await appApi(s.id + "/messages" + (thread ? "?messageReplyOption=REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD" : ""), { method: "POST", body: JSON.stringify(body) });
+      return console.log(r.name + "  t:" + shortThread(r.thread?.name));
+    }
+    case "poll": { // gchat poll <space> --question Q --options "A|B|C" [--thread T]  — live poll as the app; votes are tallied by the watcher (gchat vote)
+      const s = await resolve(args.shift()!); const thread = flag("thread");
+      const poll = { id: "poll-" + Date.now().toString(36), question: flag("question") ?? args.join(" "), options: flag("options")!.split("|").map((o) => o.trim()).filter(Boolean), votes: {} as Record<string, { name: string; option: number }>, message: "" };
+      const body: any = { cardsV2: [pollCard(poll)] };
+      if (thread) body.thread = { name: fullThread(s.id, thread) };
+      const r = await appApi(s.id + "/messages" + (thread ? "?messageReplyOption=REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD" : ""), { method: "POST", body: JSON.stringify(body) });
+      poll.message = r.name; const all = readJson(join(CACHE, "polls.json")); all[poll.id] = poll; writeJson(join(CACHE, "polls.json"), all);
+      return console.log(r.name + "  poll:" + poll.id);
+    }
+    case "vote": { // gchat vote <pollId> <optionIndex> <email> <name>  — one vote per person, a new click moves it, repeating the same click keeps it
+      const [id, opt, email, ...nm] = args; const p = join(CACHE, "polls.json"); const all = readJson(p); const poll = all[id];
+      if (!poll) throw new Error("no poll " + id);
+      const o = +opt; poll.votes[email] = { name: nm.join(" "), option: o }; // idempotent: Chat shows an error on every click, so people click again — a repeat must not take the vote back
+      writeJson(p, all);
+      await appApi(poll.message + "?updateMask=cardsV2", { method: "PATCH", body: JSON.stringify({ cardsV2: [pollCard(poll)] }) });
+      return console.log("ok");
+    }
+    case "poll-edit": { // gchat poll-edit <pollId> [--question Q] [--options "A|B|C"]  — votes reset when the options change
+      const id = args.shift()!; const p = join(CACHE, "polls.json"); const all = readJson(p); const poll = all[id];
+      if (!poll) throw new Error("no poll " + id);
+      const q = flag("question"), opts = flag("options");
+      if (q) poll.question = q;
+      if (opts) { poll.options = opts.split("|").map((o: string) => o.trim()).filter(Boolean); poll.votes = {}; }
+      writeJson(p, all);
+      await appApi(poll.message + "?updateMask=cardsV2", { method: "PATCH", body: JSON.stringify({ cardsV2: [pollCard(poll)] }) });
+      return console.log("ok");
+    }
+    case "edit": { // gchat edit <messageName> <text|->  — rewrites an app message in place (cards dropped)
+      const name = args.shift()!; const text = args.length ? args.join(" ") : await Bun.stdin.text();
+      const r = await appApi(name + "?updateMask=text,cardsV2", { method: "PATCH", body: JSON.stringify({ text, cardsV2: [] }) });
+      return console.log(r.name);
+    }
+    case "react": { // gchat react <space> <messageId> <emoji> [--remove]
+      const s = await resolve(args.shift()!); const id = args.shift()!; const emoji = args.shift()!;
+      const msg = msgName(s.id, id);
+      if (bool("remove")) {
+        const rs = await all(msg + "/reactions?filter=" + encodeURIComponent('emoji.unicode = "' + emoji + '"'), "reactions");
+        for (const r of rs) await api(r.name, { method: "DELETE" }); return console.log("removed " + rs.length);
+      }
+      const r = await api(msg + "/reactions", { method: "POST", body: JSON.stringify({ emoji: { unicode: emoji } }) });
+      return console.log(r.name);
+    }
+    case "members": {
+      const s = await resolve(args.shift()!);
+      const mem = await all(s.id + "/members", "memberships");
+      for (const m of mem) console.log((m.member?.displayName ?? m.member?.name) + "  " + m.role + "  " + m.member?.name);
+      return;
+    }
+    case "download": { // gchat download <space> <messageId> [--out dir]
+      const s = await resolve(args.shift()!); const id = args.shift()!; const out = flag("out", "."); mkdirSync(out!, { recursive: true });
+      const m = await api(msgName(s.id, id));
+      for (const [i, a] of (m.attachment ?? []).entries()) {
+        let url: string;
+        if (a.attachmentDataRef?.resourceName) url = API + "media/" + a.attachmentDataRef.resourceName + "?alt=media";
+        else if (a.driveDataRef?.driveFileId) {
+          const meta = await api("https://www.googleapis.com/drive/v3/files/" + a.driveDataRef.driveFileId + "?fields=mimeType,name&supportsAllDrives=true");
+          url = "https://www.googleapis.com/drive/v3/files/" + a.driveDataRef.driveFileId + (meta.mimeType?.startsWith("application/vnd.google-apps") ? "/export?mimeType=text/plain" : "?alt=media&supportsAllDrives=true");
+        } else continue;
+        const r = await fetch(url, { headers: { Authorization: "Bearer " + (await token()) } });
+        const file = join(out!, i + "-" + (a.contentName ?? "file").replace(/[\/]/g, "_") + (a.driveDataRef && !/\.\w+$/.test(a.contentName ?? "") ? ".txt" : ""));
+        await Bun.write(file, await r.arrayBuffer()); console.log(file);
+      }
+      return;
+    }
+    case "watch": { // gchat watch [--every 20] [--trigger "matěj 2.0"] [--exec cmd]  — new messages that call the AI, in spaces with an AI webhook
+      const every = +(flag("every", "20")!) * 1000;
+      const trig = new RegExp(norm(flag("trigger", CFG.trigger ?? "\\b2\\.0\\b")!), "i");
+      const exec = flag("exec");
+      const only = flag("space");
+      const hooks = only ? [(await resolve(only)).id] : Object.keys(readJson(join(CONF, "webhooks.json")));
+      const everything = bool("all");
+      const stateP = join(CACHE, "watch-state.json"); const state = readJson(stateP);
+      for (const id of hooks) state[id] ??= new Date().toISOString();
+      for (;;) {
+        for (const id of hooks) {
+          const msgs = await all(id + "/messages?filter=" + encodeURIComponent('createTime > "' + state[id] + '"'), "messages", 500).catch((e) => { console.error(String(e)); return []; });
+          const since = state[id];
+          for (const m of msgs) {
+            if (!(m.createTime > since)) continue; // the API filter is not always honoured
+            state[id] = m.createTime > state[id] ? m.createTime : state[id];
+            if (m.sender?.type === "BOT" || (!everything && !trig.test(norm(m.text ?? "")))) continue;
+            await fetchImages([m]);
+            const line = JSON.stringify({ space: id, message: m.name, thread: m.thread?.name, sender: m.sender?.displayName, time: m.createTime, text: m.text, images: (mediaPaths.get(m.name) ?? []).filter(Boolean), files: (m.attachment ?? []).filter((a: any) => !String(a.contentType ?? "").startsWith("image/")).map((a: any) => a.contentName) });
+            console.log(line);
+            if (exec) Bun.spawn(["bash", "-c", exec], { stdin: new Blob([line]), stdout: "inherit", stderr: "inherit" });
+          }
+          // other watchers (other spaces) share this file: merge, never overwrite their positions with ours
+          const disk = readJson(stateP); if (!(disk[id] > state[id])) disk[id] = state[id]; writeJson(stateP, disk);
+        }
+        if (bool("once")) return;
+        await Bun.sleep(every);
+      }
+    }
+    case "login": { const manual = bool("manual"); const force = bool("force"); // own OAuth login; --manual also prints the URL, --force signs in even when the current login works
+      if (!force && readJson(LOGIN, null)?.refresh_token) {
+        try { await token(true); return console.log("Already signed in (gchat auth for details, gchat login --force to sign in again)."); } catch {}
+      }
+      // Workspace scopes only (no cloud-platform → no Cloud session-control reauth)
+      const client = readJson(flag("client", join(HOME, "gchat-client.json"))!, null)?.installed;
+      if (!client) throw new Error("OAuth client JSON not found (default ~/gchat-client.json)");
+      const scopes = ["openid", "email", ...["chat.spaces", "chat.messages", "drive", "documents", "spreadsheets", "presentations"].map((s) => "https://www.googleapis.com/auth/" + s)].join(" ");
+      const verifier = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
+      const challenge = Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))).toString("base64url");
+      const code = await new Promise<string>((done, fail) => {
+        const srv = Bun.serve({ port: 0, fetch(req) {
+          const u = new URL(req.url); const c = u.searchParams.get("code");
+          if (c) { done(c); setTimeout(() => srv.stop(), 100); return new Response("<!doctype html><meta charset=utf-8><title>gchat sign-in done</title><p style='font:16px system-ui;margin:3rem'>gchat: přihlášeno, okno se zavře.</p><script>setTimeout(()=>window.close(),800)</script>", { headers: { "Content-Type": "text/html; charset=utf-8" } }); }
+          fail(new Error(u.searchParams.get("error") ?? "no code")); return new Response("Chyba");
+        } });
+        const redirect = "http://127.0.0.1:" + srv.port;
+        (globalThis as any).__redirect = redirect;
+        const url = "https://accounts.google.com/o/oauth2/v2/auth?" + new URLSearchParams({ client_id: client.client_id, redirect_uri: redirect, response_type: "code", scope: scopes, access_type: "offline", prompt: "consent", code_challenge: challenge, code_challenge_method: "S256" });
+        // Opens in your normal browser; the Violentmonkey script "gchat sign-in" fills the account and consent.
+        console.log("Signing in in your browser…" + (manual ? "\n" + url : ""));
+        Bun.spawn(["xdg-open", url], { stdout: "ignore", stderr: "ignore" });
+        const limit = setTimeout(() => { srv.stop(); fail(new Error("sign-in not finished within 3 minutes")); }, 180_000);
+        (globalThis as any).__loginLimit = limit;
+      });
+      const r: any = await fetch("https://oauth2.googleapis.com/token", { method: "POST", body: new URLSearchParams({ code, client_id: client.client_id, client_secret: client.client_secret, redirect_uri: (globalThis as any).__redirect, grant_type: "authorization_code", code_verifier: verifier }) }).then((x) => x.json());
+      clearTimeout((globalThis as any).__loginLimit);
+      if (!r.refresh_token) throw new Error("Login failed: " + JSON.stringify(r));
+      mkdirSync(CONF, { recursive: true });
+      const loggedInAt = Date.now();
+      const email = r.id_token ? JSON.parse(Buffer.from(r.id_token.split(".")[1], "base64url").toString()).email : undefined;
+      writeJson(LOGIN, { client_id: client.client_id, client_secret: client.client_secret, refresh_token: r.refresh_token, scope: r.scope, email, loggedInAt, lifetimeMs: readJson(LOGIN, {}).lifetimeMs });
+      writeJson(join(CACHE, "token.json"), { token: r.access_token, exp: loggedInAt + r.expires_in * 1000, login: loggedInAt });
+      return console.log("OK — gchat uses its own login now (" + r.scope.split(" ").length + " scopes, no cloud-platform).");
+    }
+    case "auth": { // gchat auth [--delete]
+      const login = readJson(LOGIN, null);
+      if (bool("delete")) {
+        if (login?.refresh_token) await fetch("https://oauth2.googleapis.com/revoke", { method: "POST", body: new URLSearchParams({ token: login.refresh_token }) }).catch(() => {});
+        for (const p of [LOGIN, join(CACHE, "token.json")]) try { require("node:fs").unlinkSync(p); } catch {}
+        return console.log("Login deleted and revoked at Google. The next gchat command signs in again.");
+      }
+      if (!login?.refresh_token) return console.log("Not signed in. The next gchat command (or gchat login) signs in.");
+      const d = (ms: number) => new Date(ms).toLocaleString("cs-CZ", { day: "numeric", month: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit" });
+      const dur = (ms: number) => { const h = Math.round(ms / 3600e3); return h >= 48 ? Math.round(h / 24) + " d" : h + " h"; };
+      const cached = readJson(join(CACHE, "token.json"), null);
+      let works = "ok";
+      try { await token(); } catch (e: any) { works = "FAILED – " + String(e.message ?? e).slice(0, 120); }
+      const fresh = readJson(join(CACHE, "token.json"), null) ?? cached;
+      console.log([
+        "account:        " + (login.email ?? "(unknown – sign in again with gchat login --force to record it)"),
+        "signed in:      " + d(login.loggedInAt) + "  (" + dur(Date.now() - login.loggedInAt) + " ago)",
+        "login expires:  " + (login.lifetimeMs ? "~" + d(login.loggedInAt + login.lifetimeMs) + "  (renewed at 90 %: " + d(login.loggedInAt + login.lifetimeMs * 0.9) + ")" : "no expiry observed yet – Google decides; renewed automatically when it ends"),
+        "access token:   " + (fresh?.exp > Date.now() ? "valid until " + d(fresh.exp) : "none cached"),
+        "refresh check:  " + works,
+        "scopes:         " + (login.scope ?? "").split(" ").map((s: string) => s.replace("https://www.googleapis.com/auth/", "")).join(", "),
+      ].join("\n"));
+      return;
+    }
+    default:
+      console.log("gchat — Google Chat from the terminal\n  gchat login [--force] [--manual]               sign in via your browser (Violentmonkey fills it); --force even if signed in\n  gchat auth [--delete]                          login state and expiry; --delete revokes and removes it\n  gchat spaces [--refresh]                       list spaces (DMs named after the other person)\n  gchat alias <name> <space>                     short name for a space\n  gchat read <space> [-n 30] [--since 2h|2026-11-20] [--new] [--thread T] [--json] [--no-media]   images → local paths\n  gchat thread <space> <threadId>                one thread\n  gchat search <text> [--space s] [--since 30d]  across spaces\n  gchat send <space> [--as ai|me] [--thread T] [--file a.png,b.mp4 ...] <text|->   default --as ai; --file (repeatable, any type): as ai published to staticRepo and shown in a card (pictures inline, others as links); as me real uploads\n  gchat react <space> <messageId> <emoji> [--remove]       as you\n  gchat members <space>\n  gchat download <space> <messageId> [--out dir]           attachments + linked Drive files\n  gchat watch [--space s] [--all] [--every 20] [--trigger re] [--exec cmd] [--once]   messages calling the AI, or --all new messages (JSON lines; --exec gets each on stdin)\n<space> = alias, space name, part of it, DM partner's name, or spaces/ID. Message ids are shown after \"·\", threads after \"t:\".");
+  }
+}
+// Commands are one-shot (watch loops on its own): leave as soon as the command is done, whatever timers or sockets remain.
+main().then(() => process.exit(0), (e) => { console.error(String(e.message ?? e)); process.exit(1); });

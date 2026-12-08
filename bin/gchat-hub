@@ -1,0 +1,329 @@
+#!/usr/bin/env bun
+// gchat-hub — one daemon that watches Google Chat spaces for every Claude monitor session.
+// It owns the Pub/Sub pulls (one puller per subscription, votes handled once), queues messages per monitor,
+// and serves the rules: ~/.config/ai-assistant/monitors/global.md (all monitors) + <name>.md (one monitor).
+// Editing a rules file (by hand or from the Plasma widget) is delivered to that session on its next wakeup.
+//
+//   gchat-hub serve                 the daemon (systemd --user: gchat-hub.service), http://127.0.0.1:47823
+//   gchat-hub brief <name>          what a session must read first: protocol + current rules
+//   gchat-hub wait <name>           blocks until there is something for <name>; prints JSON lines, exits
+//   gchat-hub state                 JSON state (what the widget shows)
+import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, watch, renameSync } from "node:fs";
+import { join } from "node:path";
+import { homedir } from "node:os";
+
+const HOME = homedir();
+const CONF = join(HOME, ".config/ai-assistant");
+const DIR = join(CONF, "monitors");
+const CACHE = join(HOME, ".cache/gchat/hub");
+const PORT = Number(process.env.GCHAT_HUB_PORT ?? 47823);
+const BASE = "http://127.0.0.1:" + PORT;
+mkdirSync(DIR, { recursive: true }); mkdirSync(CACHE, { recursive: true });
+const readJson = (p: string, d: any) => { try { return JSON.parse(readFileSync(p, "utf8")); } catch { return d; } };
+const readText = (p: string) => { try { return readFileSync(p, "utf8"); } catch { return ""; } };
+const writeAtomic = (p: string, s: string) => { writeFileSync(p + ".tmp", s, { mode: 0o600 }); renameSync(p + ".tmp", p); };
+const NAME = /^[a-z0-9][a-z0-9_-]{0,40}$/;
+// Deployment-specific identities: ~/.config/ai-assistant/config.json (see examples/config.example.json).
+const CFG = readJson(join(CONF, "config.json"), {});
+const AI_NAME: string = CFG.aiName ?? "the AI";
+
+// ---------------------------------------------------------------- client side
+const cmd = process.argv[2];
+if (cmd && cmd !== "serve") {
+  const name = process.argv[3];
+  const get = async (path: string, init?: RequestInit) => {
+    const r = await fetch(BASE + path, init).catch(() => null);
+    if (!r) { console.error("gchat-hub: daemon not running (systemctl --user start gchat-hub)"); process.exit(2); }
+    if (!r.ok) { console.error("gchat-hub: " + r.status + " " + (await r.text())); process.exit(1); }
+    return r.text();
+  };
+  if (cmd === "wait" && name) {
+    // Long-poll; reconnect quietly if the daemon restarts. Exits only with something to say.
+    for (;;) {
+      const r = await fetch(BASE + "/wait/" + name, { signal: AbortSignal.timeout(6 * 3600e3) }).catch(() => null);
+      if (r?.ok) { const t = (await r.text()).trim(); if (t) { console.log(t); process.exit(0); } continue; }
+      if (r) { console.error("gchat-hub: " + r.status + " " + (await r.text())); process.exit(1); }
+      await Bun.sleep(5000);
+    }
+  }
+  if (cmd === "brief" && name) { console.log(await get("/brief/" + name)); process.exit(0); }
+  if (cmd === "state") { console.log(await get("/state")); process.exit(0); }
+  console.log("gchat-hub serve | brief <name> | wait <name> | state"); process.exit(cmd === "help" ? 0 : 1);
+}
+
+// ---------------------------------------------------------------- daemon
+type Mon = { name: string; space: string; cwd?: string; session?: string; paused?: boolean; dm?: boolean; pull?: string; wsSub?: string; created?: string; triage?: boolean };
+type Ev = Record<string, any>;
+const MONS = join(DIR, "monitors.json");
+const QUEUES = join(CACHE, "queues.json");
+const log = (...a: any[]) => console.error(new Date().toISOString(), ...a);
+
+let mons: Mon[] = readJson(MONS, []);
+const saveMons = () => writeAtomic(MONS, JSON.stringify(mons, null, 1));
+const aliases = () => readJson(join(CONF, "aliases.json"), {});
+const spaceId = (s: string) => s?.startsWith("spaces/") ? s : (aliases()[s] ?? s);
+const rulesFile = (n: string) => join(DIR, n + ".md");
+const globalText = () => readText(join(DIR, "global.md"));
+
+// per-monitor runtime: queue survives restarts, the rest is live state
+type Rt = { queue: Ev[]; recent: Ev[]; incoming?: Ev[]; triageAt?: number; triageTimer?: any; triaging?: boolean; waiter?: (s: string) => void; armedAt?: number; lastWait?: number; lastDelivered?: number; rulesSeen?: string; sessionAlive?: boolean };
+const saved = readJson(QUEUES, {});
+const rt: Record<string, Rt> = {};
+const R = (n: string): Rt => (rt[n] ??= { queue: saved[n]?.queue ?? [], recent: saved[n]?.recent ?? [], rulesSeen: saved[n]?.rulesSeen, lastDelivered: saved[n]?.lastDelivered });
+const persist = () => writeAtomic(QUEUES, JSON.stringify(Object.fromEntries(Object.entries(rt).map(([k, v]) => [k, { queue: v.queue, recent: v.recent, rulesSeen: v.rulesSeen, lastDelivered: v.lastDelivered }]))));
+const rulesHash = (n: string) => String(Bun.hash(globalText() + "\u0000" + readText(rulesFile(n))));
+
+function flush(n: string) {
+  const m = mons.find((x) => x.name === n), r = R(n);
+  if (!m || m.paused || !r.waiter) return;
+  const out: Ev[] = [];
+  const h = rulesHash(n);
+  if (r.rulesSeen && r.rulesSeen !== h) out.push({ type: "rules", note: "The rules changed. These replace everything you were told before (global + yours).", global: globalText().trim(), instructions: readText(rulesFile(n)).trim() });
+  if (!out.length && !r.queue.some((e) => !e.held)) return;
+  out.push(...r.queue.map((e) => e.held ? { ...e, type: "context", held: undefined, note: "seen by triage as not needing you; background only" } : e));
+  const w = r.waiter; r.waiter = undefined; r.armedAt = undefined;
+  r.rulesSeen = h; r.queue = []; r.lastDelivered = Date.now(); persist();
+  w(out.map((e) => JSON.stringify(e)).join("\n") + "\n");
+}
+const preview = (e: Ev) => (String(e.text ?? "") || (e.images?.length ? "🖼 image" : e.files?.length ? "📎 file" : "")).slice(0, 300);
+function push(n: string, e: Ev) {
+  const r = R(n), m = mons.find((x) => x.name === n);
+  if (e.type === "message" || e.type === "dm") { r.recent.unshift({ id: e.message, time: e.time, sender: e.sender, text: preview(e), triage: e.type === "message" && m?.triage !== false ? "pending" : undefined }); r.recent.length = Math.min(r.recent.length, 15); }
+  if (e.type === "message" && m?.triage !== false) {
+    // Messages are batched (a burst wakes the session once) and triaged by a small model first.
+    (r.incoming ??= []).push(e); r.triageAt ??= Date.now();
+    clearTimeout(r.triageTimer);
+    r.triageTimer = setTimeout(() => triage(n), Math.max(0, Math.min(4000, r.triageAt + 15000 - Date.now())));
+    persist(); return;
+  }
+  r.queue.push(e); persist(); flush(n);
+}
+// ---- triage: does this batch need the (expensive) session at all?
+function claudeBin() {
+  const w = Bun.which("claude"); if (w) return w;
+  const nvm = join(HOME, ".nvm/versions/node");
+  const vs = (() => { try { return readdirSync(nvm).sort((a, b) => Bun.semver.order(b.replace(/^v/, ""), a.replace(/^v/, ""))); } catch { return []; } })();
+  for (const v of vs) if (existsSync(join(nvm, v, "bin/claude"))) return join(nvm, v, "bin/claude");
+  return "claude";
+}
+const ADDRESSED = new RegExp(CFG.addressed ?? "\\bbot\\b|\\bai\\b|claude", "i");
+async function triage(n: string) {
+  const r = R(n), m = mons.find((x) => x.name === n);
+  if (r.triaging) { r.triageTimer = setTimeout(() => triage(n), 1000); return; }
+  const batch = r.incoming ?? []; r.incoming = []; r.triageAt = undefined;
+  if (!batch.length || !m) return;
+  r.triaging = true;
+  let verdict = "WAKE", why = "";
+  try {
+    if (batch.some((e) => ADDRESSED.test(String(e.text ?? "")))) why = "mentions the AI";
+    else {
+      const ctx = await sh(["gchat", "read", m.space, "-n", "14", "--no-media"]).catch(() => "");
+      const rules = (globalText() + "\n\n" + readText(rulesFile(n))).slice(0, 4000);
+      const sys = "You triage Google Chat messages for an AI colleague in the chat (shown there as \"" + AI_NAME + "\"" + (CFG.aiNicknames ? "; people call it " + CFG.aiNicknames : "") + "). Waking it is expensive. " +
+        "Its rules, for what it is meant to do:\n" + rules + "\n\n" +
+        "WAKE when the new messages: address or mention the AI; ask for something to be done, fixed, checked, answered or built that the AI could do; report a bug or a problem with the project; answer or react to something the AI said or asked; ask a question nobody in the conversation is answering; give the AI instructions. " +
+        "SKIP when people talk among themselves, small talk, thanks, acknowledgements, jokes not aimed at the AI, information for the team, or messages addressed to another specific person that do not need the AI. When unsure, WAKE. " +
+        "Reply with exactly WAKE or SKIP, a space, and a reason of at most 8 words.";
+      const msg = "Recent conversation (oldest first; may include the AI's own messages):\n" + ctx.slice(-6000) + "\n\nNEW messages to decide on:\n" + batch.map((e) => e.sender + ": " + preview(e)).join("\n");
+      const p = Bun.spawn([claudeBin(), "-p", "--model", "haiku", "--tools", "", "--no-session-persistence", "--strict-mcp-config", "--setting-sources", "", "--system-prompt", sys], { stdin: new Blob([msg]), stdout: "pipe", stderr: "pipe", cwd: CACHE });
+      const kill = setTimeout(() => p.kill(), 45_000);
+      const out = await new Response(p.stdout).text(); await p.exited; clearTimeout(kill);
+      const line = out.split("\n").map((s) => s.trim()).reverse().find((s) => /^(WAKE|SKIP)\b/.test(s));
+      if (line) { verdict = line.slice(0, 4); why = line.slice(5).trim(); } else why = "triage failed, woke to be safe";
+    }
+  } catch (e) { why = "triage error, woke to be safe"; log("triage", n, String(e)); }
+  r.triaging = false;
+  const ids = new Set(batch.map((e) => e.message));
+  for (const x of r.recent) if (ids.has(x.id)) x.triage = (verdict === "WAKE" ? "woke" : "skipped") + (why ? ": " + why : "");
+  for (const e of batch) r.queue.push(verdict === "WAKE" ? e : { ...e, held: true, skipped: why });
+  r.queue = r.queue.filter((e, i, a) => !e.held || a.length - i <= 30);   // keep background context bounded
+  log("triage", n, verdict, why, batch.length);
+  persist(); flush(n);
+}
+const byspace = (sp: string) => mons.filter((m) => spaceId(m.space) === sp);
+
+// rules files → sessions
+watch(DIR, (_ev, f) => {
+  if (!f) return;
+  if (f === "monitors.json") { mons = readJson(MONS, mons); syncLoops(); return; }
+  if (!f.endsWith(".md")) return;
+  setTimeout(() => (f === "global.md" ? mons : mons.filter((m) => m.name + ".md" === f)).forEach((m) => flush(m.name)), 300);
+});
+
+// ---- Google side
+const sh = async (c: string[]) => { const p = Bun.spawn(c, { stdout: "pipe", stderr: "pipe" }); const o = await new Response(p.stdout).text(); const e = await new Response(p.stderr).text(); await p.exited; if (e.trim()) log(c.slice(0, 4).join(" "), e.trim().slice(0, 300)); return o.trim(); };
+let adcC = { tok: "", at: 0 };
+const adc = async () => { if (!adcC.tok || Date.now() - adcC.at > 30 * 60e3) adcC = { tok: await sh(["gcloud", "auth", "application-default", "print-access-token"]), at: Date.now() }; return adcC.tok; };
+const PS = "https://pubsub.googleapis.com/v1/";
+async function pull(sub: string): Promise<any[]> {
+  const H = { Authorization: "Bearer " + (await adc()), "Content-Type": "application/json" };
+  const r = await fetch(PS + sub + ":pull", { method: "POST", headers: H, body: JSON.stringify({ maxMessages: 50, returnImmediately: false }), signal: AbortSignal.timeout(120_000) }).catch((e) => { if (!/timed? ?out|TimeoutError/i.test(String(e))) throw e; return null; });
+  if (!r) return [];
+  const j = await r.json().catch(() => ({})) as any;
+  if (!r.ok) { if (r.status === 401) adcC.tok = ""; throw new Error("pull " + sub + " " + r.status + " " + JSON.stringify(j).slice(0, 200)); }
+  const got = j.receivedMessages ?? [];
+  if (got.length) await fetch(PS + sub + ":acknowledge", { method: "POST", headers: H, body: JSON.stringify({ ackIds: got.map((m: any) => m.ackId) }) });
+  return got;
+}
+// new messages of one space, from gchat's shared position (no skips, no repeats)
+const busy: Record<string, Promise<void> | undefined> = {};
+function fetchNew(space: string) {
+  return (busy[space] ??= (async () => {
+    try {
+      const out = await sh(["gchat", "watch", "--space", space, "--all", "--once"]);
+      for (const line of out.split("\n").filter(Boolean)) {
+        let e: Ev; try { e = JSON.parse(line); } catch { continue; }
+        if (e.watchdog) { byspace(space).forEach((m) => push(m.name, { type: "watchdog", ...e })); continue; }
+        const t = byspace(e.space ?? space);
+        (t.length ? t : byspace(space)).forEach((m) => push(m.name, { type: "message", ...e }));
+      }
+    } finally { busy[space] = undefined; }
+  })());
+}
+async function renewWs(wsSub: string, space: string) {
+  await sh(["gchat", "read", space, "-n", "1", "--no-media"]);
+  const tok = readJson(join(HOME, ".cache/gchat/token.json"), {}).token;
+  const H = { Authorization: "Bearer " + tok, "Content-Type": "application/json" };
+  const s = await (await fetch("https://workspaceevents.googleapis.com/v1/" + wsSub, { headers: H })).json() as any;
+  if (s.state === "ACTIVE" && Date.parse(s.expireTime) - Date.now() > 2 * 86400e3) return;
+  const r = await fetch("https://workspaceevents.googleapis.com/v1/" + wsSub + "?updateMask=ttl", { method: "PATCH", headers: H, body: JSON.stringify({ ttl: "0s" }) });
+  if (!r.ok || (s.state && s.state !== "ACTIVE")) byspace(space).forEach((m) => push(m.name, { type: "watchdog", watchdog: "events subscription " + (s.state ?? "?") + ", renew " + r.status }));
+}
+// one loop per space: Pub/Sub push wakes it, a slow poll is the safety net (fast poll when there is no subscription)
+const loops = new Map<string, { stop: boolean }>();
+function syncLoops() {
+  const want = new Map<string, Mon>();
+  for (const m of mons) if (!m.paused) { const sp = spaceId(m.space); if (!want.get(sp)?.pull) want.set(sp, m); }
+  for (const [sp, l] of loops) if (!want.has(sp)) { l.stop = true; loops.delete(sp); }
+  for (const [sp, m] of want) if (!loops.has(sp)) {
+    const l = { stop: false }; loops.set(sp, l);
+    (async () => {
+      await fetchNew(sp).catch((e) => log("fetch", sp, e));
+      let last = Date.now(), lastRenew = 0;
+      while (!l.stop) {
+        try {
+          if (m.wsSub && Date.now() - lastRenew > 12 * 3600e3) { lastRenew = Date.now(); renewWs(m.wsSub, sp).catch((e) => log("renew", sp, e)); }
+          const got = m.pull ? await pull(m.pull) : (await Bun.sleep(20_000), []);
+          if (l.stop) break;
+          if (got.length || !m.pull || Date.now() - last > 300_000) { last = Date.now(); await fetchNew(sp); }
+        } catch (e) { log("loop", sp, String(e)); await Bun.sleep(10_000); }
+      }
+    })();
+  }
+}
+// the Chat app's events: votes (applied here, once) and DMs to the app (to the monitor marked dm)
+const APP_SUB: string | undefined = process.env.GCHAT_HUB_APP_SUB ?? CFG.appSubscription;
+if (APP_SUB) (async () => {
+  for (;;) {
+    try {
+      for (const g of await pull(APP_SUB)) {
+        const full = JSON.parse(Buffer.from(g.message.data, "base64").toString("utf8")); const e = full.chat ?? {};
+        const params = full.commonEventObject?.parameters;
+        const msg = e.messagePayload?.message; const space = e.messagePayload?.space ?? msg?.space ?? e.buttonClickedPayload?.space;
+        if (params?.action === "vote") { await sh(["gchat", "vote", params.id, params.option, e.user?.email ?? e.user?.name, e.user?.displayName ?? "?"]); continue; }
+        if (msg && space?.type !== "DM") continue;   // space messages come through the space loops
+        const ev = { type: msg ? "dm" : "app", kind: msg ? "dm" : Object.keys(e).find((k) => k.endsWith("Payload")) ?? "event", space: space?.name, message: msg?.name, thread: msg?.thread?.name, sender: e.user?.displayName, email: e.user?.email, time: e.eventTime, text: msg?.argumentText ?? msg?.text, params };
+        const to = mons.filter((m) => m.dm && !m.paused);
+        (to.length ? to : byspace(space?.name)).forEach((m) => push(m.name, ev));
+      }
+    } catch (e) { log("app", String(e)); await Bun.sleep(10_000); }
+  }
+})();
+
+// is the monitor's Claude session running? (its id is on the command line when started from the widget)
+function claudeCmdlines(): string {
+  let all = "";
+  for (const p of readdirSync("/proc")) if (/^\d+$/.test(p)) { try { const c = readFileSync("/proc/" + p + "/cmdline", "utf8"); if (c.includes("claude")) all += c + "\n"; } catch {} }
+  return all;
+}
+setInterval(() => { const all = claudeCmdlines(); for (const m of mons) R(m.name).sessionAlive = !!m.session && all.includes(m.session); }, 5000);
+
+const BT = String.fromCharCode(96), code = (s: string) => BT + s + BT;
+function brief(m: Mon) {
+  return "# You are the Google Chat monitor \"" + m.name + "\" (space: " + m.space + ")\n\n" +
+    "## How this works\n" +
+    "- Wait for work with " + code("gchat-hub wait " + m.name) + ", run in the background (Bash with run_in_background, or a REPL " + code("$") + " command with .timeout(3000) so it moves to the background). It blocks until there is something for you, prints JSON lines and exits; you are notified when it exits. It never needs restarting on a timer, and do not use the Monitor tool for it.\n" +
+    "- Keep exactly one waiter. Re-arm it right after reading its output, before you start longer work; long work goes to agents.\n" +
+    "- Be quiet and cheap. Every turn you take costs a lot, so: when a batch needs nothing from you, re-arm and end your turn with no text at all. Never report that the chat is quiet, that the waiter is running or re-armed, that something is not addressed to you, or how long nothing has happened. Never check the waiter's health, never schedule wakeups or polls for it: the hub restarts nothing on timers and the user's desktop widget shows its state. Don't narrate background agents that are still running.\n" +
+    "- Write to the user in this session only for: work you finished, a decision they must make, or something that failed.\n" +
+    "- Messages are pre-screened by a small model: you are woken only when something seems to need you. Lines of type " + code("context") + " are messages it judged as not needing you, given for background; act on them only if they clearly do.\n" +
+    "- Line types: " + code("message") + " (new message in your space: sender, text, message id, thread), " + code("dm") + " (direct message to the app), " + code("watchdog") + " (Google side needs attention: tell the user in this session), " + code("rules") + ", " + code("superseded") + ".\n" +
+    "- " + code("rules") + ": the global rules or your instructions were edited. That line's text REPLACES everything you were told before, including the rules below. Adopt it silently and keep going.\n" +
+    "- " + code("superseded") + ": another waiter took over this monitor. Do not re-arm.\n" +
+    "- When paused from the widget your waiter just stays quiet; leave it armed.\n" +
+    "- Chat: " + code("ai-say " + m.space + " \"text\"") + " posts as the app; " + code("gchat react " + m.space + " <messageId> <emoji>") + "; " + code("gchat read " + m.space + " --since 1h") + " for context; " + code("gchat help") + " for the rest.\n" +
+    "- The user edits these rules in a desktop widget. Change them yourself only when the user asks you to remember something: for every chat in " + join(DIR, "global.md") + ", for this one in " + rulesFile(m.name) + ".\n\n" +
+    "## Global rules (all monitors)\n\n" + (globalText().trim() || "(none)") + "\n\n" +
+    "## Instructions for " + m.name + "\n\n" + (readText(rulesFile(m.name)).trim() || "(none)") + "\n\n" +
+    "Now arm the waiter: " + code("gchat-hub wait " + m.name) + ".\n";
+}
+
+const started = Date.now();
+function state() {
+  return {
+    hub: { pid: process.pid, started, port: PORT },
+    global: globalText(),
+    monitors: mons.map((m) => {
+      const r = R(m.name);
+      const status = m.paused ? "paused" : r.waiter ? "listening" : r.lastDelivered && Date.now() - r.lastDelivered < 3600e3 && r.sessionAlive !== false ? "working" : "offline";
+      return { ...m, triage: m.triage !== false, triaging: !!r.triaging || !!r.incoming?.length, held: r.queue.filter((e) => e.held).length, instructions: readText(rulesFile(m.name)), status, armedAt: r.armedAt ?? null, lastWait: r.lastWait ?? null, lastDelivered: r.lastDelivered ?? null, queued: r.queue.filter((e) => !e.held).length, rulesPending: !!r.rulesSeen && r.rulesSeen !== rulesHash(m.name), sessionAlive: !!r.sessionAlive, recent: r.recent.slice(0, 5) };
+    }),
+  };
+}
+const J = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status, headers: { "Content-Type": "application/json" } });
+
+Bun.serve({
+  hostname: "127.0.0.1", port: PORT, idleTimeout: 0,
+  async fetch(req) {
+    const u = new URL(req.url); const p = u.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+    const m = p[1] ? mons.find((x) => x.name === p[1]) : undefined;
+    const body = async () => req.headers.get("content-type")?.includes("json") ? await req.json() : await req.text();
+    if (req.method === "GET" && p[0] === "state") return J(state());
+    if (req.method === "GET" && p[0] === "spaces") {
+      const sp = readJson(join(HOME, ".cache/gchat/spaces.json"), []);
+      const list = (Array.isArray(sp) ? sp : sp.spaces ?? Object.values(sp)) as any[];
+      return J({ aliases: aliases(), spaces: list.map((s: any) => ({ name: s.id ?? s.name, displayName: s.displayName || s.name || s.id, type: s.spaceType ?? s.type })) });
+    }
+    if (req.method === "GET" && p[0] === "brief" && m) { R(m.name).rulesSeen = rulesHash(m.name); persist(); return new Response(brief(m)); }
+    if (req.method === "GET" && p[0] === "wait" && m) {
+      const r = R(m.name);
+      r.waiter?.(JSON.stringify({ type: "superseded" }) + "\n");
+      r.rulesSeen ??= rulesHash(m.name);
+      r.lastWait = Date.now(); r.armedAt = Date.now();
+      return new Promise<Response>((res) => {
+        const w = (s: string) => res(new Response(s));
+        r.waiter = w;
+        req.signal.addEventListener("abort", () => { if (r.waiter === w) { r.waiter = undefined; r.armedAt = undefined; } });
+        flush(m.name);
+      });
+    }
+    if (req.method === "POST" && p[0] === "inject" && m) { const e = await body() as Ev; push(m.name, { type: "message", space: spaceId(m.space), time: new Date().toISOString(), ...e }); return J({ ok: true }); }   // testing
+    if (req.method === "PUT" && p[0] === "rules") {
+      const text = String(await body());
+      if (p[1] === "global") { writeAtomic(join(DIR, "global.md"), text); return J({ ok: true }); }
+      if (m) { writeAtomic(rulesFile(m.name), text); return J({ ok: true }); }
+    }
+    if (req.method === "POST" && p[0] === "monitors" && !p[1]) {
+      const b = await body() as Mon;
+      if (!NAME.test(b.name ?? "") || !b.space) return J({ error: "name (a-z0-9_-) and space are required" }, 400);
+      const old = mons.find((x) => x.name === b.name);
+      const next: Mon = { ...old, ...b, created: old?.created ?? new Date().toISOString() };
+      mons = old ? mons.map((x) => x === old ? next : x) : [...mons, next];
+      if (!existsSync(rulesFile(b.name))) writeAtomic(rulesFile(b.name), "");
+      saveMons(); syncLoops(); return J(next);
+    }
+    if (req.method === "PATCH" && p[0] === "monitors" && m) {
+      const b = await body() as Partial<Mon>; delete (b as any).name;
+      Object.assign(m, b); saveMons(); syncLoops(); flush(m.name); return J(m);
+    }
+    if (req.method === "DELETE" && p[0] === "monitors" && m) {
+      R(m.name).waiter?.(JSON.stringify({ type: "superseded", note: "monitor removed" }) + "\n");
+      mons = mons.filter((x) => x !== m); delete rt[m.name]; saveMons(); persist(); syncLoops();
+      try { renameSync(rulesFile(m.name), rulesFile(m.name) + ".removed"); } catch {}
+      return J({ ok: true });
+    }
+    return J({ error: "not found" }, 404);
+  },
+});
+syncLoops();
+log("gchat-hub on " + BASE + ", monitors: " + mons.map((m) => m.name).join(", "));

@@ -1,0 +1,16 @@
+[
+ {
+  "name": "myproject",
+  "space": "myproject",
+  "cwd": "/home/you/src/myproject",
+  "pull": "projects/YOUR_PROJECT/subscriptions/gchat-events-myproject",
+  "wsSub": "subscriptions/chat-spaces-XXXXXXXX"
+ },
+ {
+  "name": "support",
+  "space": "spaces/AAAAxxxxxxx",
+  "cwd": "/home/you/src/support",
+  "dm": true,
+  "triage": true
+ }
+]

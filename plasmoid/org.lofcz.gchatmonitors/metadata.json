@@ -1,0 +1,18 @@
+{
+ "KPlugin": {
+  "Id": "org.lofcz.gchatmonitors",
+  "Name": "Chat monitors",
+  "Description": "Claude sessions watching Google Chat spaces (gchat-hub)",
+  "Icon": "dialog-messages",
+  "Version": "1.0",
+  "License": "MIT",
+  "Category": "Online Services",
+  "Authors": [
+   {
+    "Name": "lofcz"
+   }
+  ]
+ },
+ "KPackageStructure": "Plasma/Applet",
+ "X-Plasma-API-Minimum-Version": "6.0"
+}

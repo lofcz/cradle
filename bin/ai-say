@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Post as the AI (Chat app, or the space's webhook when the app is not in it). usage: ai-say <space> [--thread T] "text"   (space = alias, name, DM partner or spaces/ID)
+set -euo pipefail
+[[ $# -ge 2 || ( $# -eq 1 && ! -t 0 ) ]] || { echo 'usage: ai-say <space> [--thread T] "text"' >&2; exit 2; }
+exec gchat send "$@" --as ai

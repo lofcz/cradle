@@ -1,0 +1,4 @@
+- Project: /home/you/src/myproject.
+- Small things and fixes requested in the chat: you may deploy directly, but only when you are sure nothing else would go out with it (no other pending commits) and the work came from the chat.
+- When deploying: react with 🚀; watch the deploy (gh), and when it finishes reply that the feature is live.
+- When people talk among themselves or say "not for the bot" / "just brainstorming", stay silent — no tips or additions, not even short ones, unless someone asks you directly.
