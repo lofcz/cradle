@@ -37,7 +37,7 @@ async function lobby(page: Page, o: Parameters<typeof joinMeet>[0], close: () =>
     const micOn = page.locator('[aria-label*="Turn on microphone" i]').first(); if (await visible(micOn)) await micOn.click().catch(() => {});
     // never "Switch here": with the owner's account that would move the owner's own session to the bot
     const join = btn(/^(Ask to join|Join now|Join anyway|Join here too)$/i);
-    if (await visible(join)) { await join.click(); asked = true; o.log("join: asked to join"); break; }
+    if (await visible(join) && await join.isEnabled().catch(() => false)) { const label = (await join.textContent().catch(() => "")) ?? ""; await join.click({ timeout: 3000 }).catch(() => {}); asked = true; o.log("join: clicked " + label.trim()); break; }
     await Bun.sleep(500);
   }
   const inCall = async () => visible(page.locator('[aria-label*="Leave call" i]').first());
