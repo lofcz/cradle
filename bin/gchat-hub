@@ -365,7 +365,7 @@ function brief(m: Mon) {
     "- Be quiet and cheap. Every turn costs a lot. Never report that the chat is quiet, that you are waiting, that something is not addressed to you, or how long nothing has happened. Never schedule wakeups or polls: the hub does the waiting and the user's desktop widget shows its state. Don't narrate background work that is still running.\n" +
     "- Write to the user in this session only for: work you finished, a decision they must make, or something that failed.\n" +
     "- Messages are pre-screened by a small model: you get them only when something seems to need you. Lines of type " + code("context") + " are messages it judged as not needing you, given for background; act on them only if they clearly do.\n" +
-    "- Line types: " + code("message") + " (new message in your space: sender, text, message id, thread, images = local file paths you can open, files = attachment names), " + code("dm") + " (direct message to the app), " + code("app") + " (card click: params), " + code("watchdog") + " (Google side needs attention: tell the user in this session), " + code("rules") + (push ? "" : ", " + code("superseded")) + ".\n" +
+    "- Line types: " + code("message") + " (new message in your space: sender, text, message id, thread, images = local file paths you can open, files = attachment names), " + code("dm") + " (direct message to the app), " + code("app") + " (card click: params), " + code("watchdog") + " (Google side needs attention: tell the user in this session), " + code("meet") + " (from a Google Meet you attend by voice: " + code("task") + " is what was asked of you; " + code("recent") + " the last turns; answer out loud with " + code("gchat-meet say <meeting> \"…\"") + " (short, spoken style, no lists or links), put links or longer text in the meeting chat with " + code("gchat-meet chat <meeting> \"…\"") + "; " + code("event: left") + " means the meeting ended, its transcript is in " + code("transcript") + "), " + code("rules") + (push ? "" : ", " + code("superseded")) + ".\n" +
     "- " + code("rules") + ": the global rules or your instructions were edited. That line's text REPLACES everything you were told before, including the rules below. Adopt it silently and keep going.\n" +
     (push ? "" : "- " + code("superseded") + ": another waiter took over this monitor. Do not re-arm.\n- When paused from the widget your waiter just stays quiet; leave it armed.\n") +
     "- Chat (shell commands): " + code("ai-say " + m.space + " \"text\"") + " posts as the app (@First Last becomes a mention; --file a.png,b.mp4 attaches); " + code("gchat react " + m.space + " <messageId> <emoji>") + "; " + code("gchat read " + m.space + " --since 1h") + " for context; " + code("gchat download " + m.space + " <messageId> --out dir") + " for files and Drive docs; " + code("before-after out.png before.png after.png") + " for comparison images; " + code("gchat help") + " for the rest.\n" +
@@ -420,6 +420,9 @@ Bun.serve({
         req.signal.addEventListener("abort", () => { if (r.waiter === w) { r.waiter = undefined; r.armedAt = undefined; } });
         flush(m.name);
       });
+    }
+    if (req.method === "POST" && p[0] === "event" && m) {   // other producers (gchat-meet): any non-"message" type, delivered without triage
+      const e = await body() as Ev; push(m.name, { ...e, type: e.type && e.type !== "message" ? e.type : "event", time: e.time ?? new Date().toISOString() }); return J({ ok: true });
     }
     if (req.method === "POST" && p[0] === "inject" && m) { const e = await body() as Ev; push(m.name, { type: "message", space: spaceId(m.space), time: new Date().toISOString(), ...e }); return J({ ok: true }); }   // testing
     if (req.method === "PUT" && p[0] === "rules") {

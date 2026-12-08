@@ -4,5 +4,7 @@
 !plasmoid/**/metadata.json
 !package.json
 .env
+!examples/meet.env.example
 node_modules/
+bun.lockb
 *.removed

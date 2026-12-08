@@ -1,0 +1,73 @@
+// The browser side: Chromium (Playwright) joins a Meet as a participant, with page.js hooking audio in and out.
+import { chromium, type Browser, type Page } from "playwright-core";
+import { readFileSync, mkdirSync } from "node:fs";
+import { join, dirname } from "node:path";
+
+export type Bot = { page: Page; close(): Promise<void>; play(pcm24: Uint8Array): Promise<number>; stop(): Promise<void>; playingMs(): Promise<number>; chat(text: string): Promise<void>; leave(): Promise<void>; inCall(): Promise<boolean>; participants(): Promise<number>; shot(path: string): Promise<void> };
+
+const PAGE_JS = readFileSync(join(dirname(new URL(import.meta.url).pathname), "page.js"), "utf8");
+
+export async function joinMeet(o: { shotOnFail?: string; url: string; name: string; profileDir?: string; headless: boolean; onAudio(pcm16: Uint8Array): void; log(...a: any[]): void; admitTimeoutMs?: number }): Promise<Bot> {
+  const args = ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", "--autoplay-policy=no-user-gesture-required", "--lang=en-US", "--disable-blink-features=AutomationControlled", "--no-default-browser-check", "--disable-features=Translate"];
+  const ctxOpts = { locale: "en-US", permissions: ["microphone", "camera"], viewport: { width: 1280, height: 800 }, userAgent: undefined as string | undefined };
+  let ctx: any, close: () => Promise<void>;
+  if (o.profileDir) { mkdirSync(o.profileDir, { recursive: true }); ctx = await chromium.launchPersistentContext(o.profileDir, { headless: o.headless, args, ...ctxOpts }); close = () => ctx.close(); }
+  else { const browser: Browser = await chromium.launch({ headless: o.headless, args }); ctx = await browser.newContext(ctxOpts); close = () => browser.close(); }
+  await ctx.grantPermissions(["microphone", "camera"], { origin: "https://meet.google.com" });
+  await ctx.exposeBinding("__cradleAudio", (_s, b64: string) => o.onAudio(Uint8Array.from(Buffer.from(b64, "base64"))));
+  await ctx.addInitScript(PAGE_JS);
+  const page = ctx.pages()[0] ?? await ctx.newPage();
+  try { return await lobby(page, o, close); } catch (e) { if (o.shotOnFail) await page.screenshot({ path: o.shotOnFail }).catch(() => {}); await close().catch(() => {}); throw e; }
+}
+
+async function lobby(page: Page, o: Parameters<typeof joinMeet>[0], close: () => Promise<void>): Promise<Bot> {
+  await page.goto(o.url, { waitUntil: "domcontentloaded" });
+  const btn = (re: RegExp) => page.getByRole("button", { name: re }).first();
+  const visible = async (l: any) => { try { return await l.isVisible({ timeout: 200 }); } catch { return false; } };
+  const deadline = Date.now() + 90_000; let asked = false;
+  while (!asked) {
+    if (Date.now() > deadline) throw new Error("join: lobby not reached (see screenshot)");
+    const body = (await page.textContent("body").catch(() => "")) ?? "";
+    if (/You can't join this video call|Check your meeting code|Invalid video call name/i.test(body)) throw new Error("join: " + (body.match(/You can't join this video call|Check your meeting code|Invalid video call name/i)?.[0]));
+    for (const re of [/^Got it$/i, /^Dismiss$/i, /^Accept all$/i]) { const b = btn(re); if (await visible(b)) await b.click().catch(() => {}); }
+    const nameBox = page.getByRole("textbox", { name: /your name/i }).first();
+    if (await visible(nameBox) && !(await nameBox.inputValue().catch(() => ""))) await nameBox.fill(o.name);
+    const camOff = page.locator('[aria-label*="Turn off camera" i]').first(); if (await visible(camOff)) await camOff.click().catch(() => {});
+    const micOn = page.locator('[aria-label*="Turn on microphone" i]').first(); if (await visible(micOn)) await micOn.click().catch(() => {});
+    const join = btn(/^(Ask to join|Join now|Join anyway|Switch here)$/i);
+    if (await visible(join)) { await join.click(); asked = true; o.log("join: asked to join"); break; }
+    await Bun.sleep(500);
+  }
+  const inCall = async () => visible(page.locator('[aria-label*="Leave call" i]').first());
+  const until = Date.now() + (o.admitTimeoutMs ?? 10 * 60_000);
+  while (!(await inCall())) {
+    const body = (await page.textContent("body").catch(() => "")) ?? "";
+    if (/denied your request|No one responded|You can't join|removed you|Your request to join was declined/i.test(body)) throw new Error("join: not admitted");
+    if (Date.now() > until) throw new Error("join: not admitted in time");
+    await Bun.sleep(1000);
+  }
+  o.log("join: in the call");
+  const micOn = page.locator('[aria-label*="Turn on microphone" i]').first(); if (await visible(micOn)) await micOn.click().catch(() => {});
+  return {
+    page, close: () => close().catch(() => {}),
+    play: (pcm) => page.evaluate((b) => (window as any).__cradlePlay(b), Buffer.from(pcm).toString("base64")),
+    stop: () => page.evaluate(() => (window as any).__cradleStop()),
+    playingMs: () => page.evaluate(() => (window as any).__cradlePlaying()).catch(() => 0),
+    inCall,
+    async participants() {
+      // the people button's label carries the count, e.g. "Show everyone (3)" / badge text; -1 when unknown
+      const n = await page.evaluate(() => {
+        const el = [...document.querySelectorAll("[aria-label]")].map((e) => e.getAttribute("aria-label") || "").find((l) => /^(Show everyone|People)/i.test(l));
+        const m = el && /(\d+)/.exec(el); return m ? +m[1] : -1;
+      }).catch(() => -1);
+      return n;
+    },
+    async chat(text) {
+      const box = page.getByRole("textbox", { name: /send a message/i }).first();
+      if (!(await visible(box))) { const open = page.locator('[aria-label*="Chat with everyone" i]').first(); await open.click().catch(() => {}); await box.waitFor({ timeout: 5000 }); }
+      await box.fill(text); await box.press("Enter");
+    },
+    async leave() { await page.locator('[aria-label*="Leave call" i]').first().click().catch(() => {}); await Bun.sleep(800); await close().catch(() => {}); },
+    async shot(path) { await page.screenshot({ path }).catch(() => {}); },
+  };
+}

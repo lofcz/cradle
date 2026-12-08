@@ -25,5 +25,35 @@
   "agy": [
    "--dangerously-skip-permissions"
   ]
+ },
+ "meet": {
+  "botName": "Assistant 2.0",
+  "aliases": [
+   "2.0",
+   "bot",
+   "AI"
+  ],
+  "language": "en",
+  "stt": {
+   "provider": "soniox",
+   "model": "stt-rt-v6",
+   "languageHints": [
+    "en"
+   ]
+  },
+  "tts": {
+   "provider": "cartesia",
+   "model": "sonic-3.6",
+   "voice": "env:CARTESIA_VOICE_ID_MALE",
+   "speed": 1
+  },
+  "dispatcher": {
+   "model": "claude-haiku-5-5",
+   "effort": "low"
+  },
+  "join": {
+   "headless": "xvfb",
+   "leaveWhenAloneMin": 5
+  }
  }
 }
