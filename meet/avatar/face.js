@@ -212,11 +212,9 @@
 
   // ─── geometry (reference units, 1280x720) ──────────────────────────────────────────────────────────────────────
   const SX = 168, SY = 52, SW = 944, SH = 616, SR = 70, BOW = 7;
-  // A bust in natural proportions: the head is drawn at HS of its authored size (about 213 units wide), the neck about
-  // 100, the shoulders about 585 (2.7 head widths), so a raised hand at 3/4 of the head's height is life-size.
-  const HS = 0.7, HEAD = { x: 472, y: 255 }, NECK = { x: 472, y: 365 }, BODY = { x: 472, y: 470 };
+  const HEAD = { x: 472, y: 322 }, NECK = { x: 472, y: 478 }, BODY = { x: 472, y: 506 };
   const HB = { x: -250, y: -240, w: 500, h: 480 }; // head sprite bounds in head space
-  const BB = { x: -320, y: -100, w: 640, h: 220 }; // body sprite bounds in body space (origin: base of the neck)
+  const BB = { x: -420, y: -110, w: 840, h: 250 }; // body sprite bounds in body space
   const GA = { x: 1208, y: 196 }, GB = { x: 1208, y: 404 }, GR = 50, LAMP = { x: 72, y: 534 };
 
   function screenShape(g, x, y, w, h, r, b, keep) { // rounded rect with gently bowed edges: reads as a CRT tube face
@@ -257,17 +255,18 @@
   }
 
   function drawBody(g) {
-    const neck = path().m(-50, -92).l(50, -92).l(56, 4).q(0, 30, -56, 4).pts;
+    const neck = path().m(-50, -116).l(50, -116).l(58, 0).q(0, 34, -58, 0).pts;
     fill(g, neck, SKIN);
-    fill(g, path().m(-50, -92).l(50, -92).l(53, -44).q(0, -14, -51, -58).pts, SKIN_SH); // shadow under the jaw
-    ink(g, path().m(-50, -92).l(-56, 4, 6).pts, 3.5, 4.5, { taper: 0.1, color: INK }); ink(g, path().m(50, -92).l(56, 4, 6).pts, 3.5, 4.5, { taper: 0.1, color: INK });
-    // plain crew-neck top: sloping trapezius, rounded shoulders, upper arms running out of the frame
-    const sh = path().m(-300, 112).l(-294, 72).c(-286, 40, -240, 26, -170, 14).l(-70, -10).q(0, 30, 70, -10).l(170, 14).c(240, 26, 286, 40, 294, 72).l(300, 112).pts;
+    fill(g, path().m(-50, -116).l(50, -116).l(54, -52).q(0, -18, -52, -70).pts, SKIN_SH); // shadow under the jaw
+    ink(g, path().m(-50, -116).l(-58, 0, 6).pts, 4, 5, { taper: 0.1, color: INK }); ink(g, path().m(50, -116).l(58, 0, 6).pts, 4, 5, { taper: 0.1, color: INK });
+    // plain crew-neck top
+    const sh = path().m(-420, 140).l(-400, 74).c(-380, 38, -300, 20, -190, 8).l(-72, -16).q(0, 34, 72, -16).l(190, 8).c(300, 20, 380, 38, 400, 74).l(420, 140).pts;
     fill(g, sh, SHIRT);
-    ink(g, sh, 3.5, 5, { taper: 0.1, color: PAL.line });
-    ink(g, path().m(-84, -4).q(0, 46, 84, -4, 20).pts, 2, 3.5, { taper: 0.2, color: INK }); // collar rib
-    for (const s of [-1, 1]) ink(g, path().m(s * 216, 36).q(s * 228, 74, s * 224, 112, 10).pts, 2, 3.5, { taper: 0.3, color: INK }); // sleeve seam
+    ink(g, sh, 4, 6, { taper: 0.1, color: PAL.line });
+    ink(g, path().m(-88, -10).q(0, 52, 88, -10, 20).pts, 2, 4, { taper: 0.2, color: INK }); // collar rib
+    for (const s of [-1, 1]) ink(g, path().m(s * 250, 40).q(s * 262, 90, s * 256, 140, 10).pts, 2, 4, { taper: 0.3, color: INK }); // sleeve seam
   }
+
 
   // ─── create ─────────────────────────────────────────────────────────────────────────────────────────────────
   function create(canvas, opts) {
@@ -290,7 +289,7 @@
 
     const rig = {}; for (const k of KEYS) Object.defineProperty(rig, k, { get: () => S[k].x, enumerable: true }); Object.freeze(rig);
     const weights = {}; const wv = (n) => clamp01(W[n] ? W[n].x : 0);
-    const head = { x: HEAD.x, y: HEAD.y, rot: 0, scale: HS };
+    const head = { x: HEAD.x, y: HEAD.y, rot: 0, scale: 1 };
     const c = { t: 0, dt: 0, speak: 0, hear: 0, level: 0, heard: 0, rnd, weight: 0, state: "idle", since: 0, rig, mem: null, style, head,
       blink: () => { if (t - blinkAt > 0.2) blinkAt = t; }, look: (x, y, secs) => { gazeX = x; gazeY = y; holdGaze = t + (secs || 1); } };
 
@@ -591,7 +590,7 @@
       pg.drawImage(bodyImg, bx + BB.x, by + BB.y, BB.w, BB.h); mark("body");
       // head
       const rot = P.tilt + swayR, nx = NECK.x + (hx - HEAD.x), ny = NECK.y + (hy - HEAD.y);
-      pg.save(); pg.translate(nx, ny); pg.rotate(rot); pg.translate(HEAD.x - NECK.x, HEAD.y - NECK.y); pg.scale(HS, HS);
+      pg.save(); pg.translate(nx, ny); pg.rotate(rot); pg.translate(HEAD.x - NECK.x, HEAD.y - NECK.y);
       head.x = nx + Math.cos(rot) * 0 - Math.sin(rot) * (HEAD.y - NECK.y); head.y = ny + Math.cos(rot) * (HEAD.y - NECK.y); head.rot = rot;
       pg.drawImage(headImg, HB.x, HB.y, HB.w, HB.h); mark("headimg");
       drawFace(pg, P, blink); mark("face");
