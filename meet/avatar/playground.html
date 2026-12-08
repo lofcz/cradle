@@ -1,0 +1,44 @@
+<!doctype html>
+<!-- Face playground: open this file in a browser. Same engine (face.js) the bot runs in Meet. -->
+<html lang="en"><head><meta charset="UTF-8"><title>Face playground</title>
+<script src="face.js"></script>
+<style>
+  body { margin: 0; background: #050a07; color: #b8ffd0; font: 14px system-ui, sans-serif; display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 18px; }
+  canvas { width: min(96vw, 1280px); aspect-ratio: 16/9; border-radius: 12px; box-shadow: 0 0 40px #0f3; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; justify-content: center; }
+  button { background: #0b2414; color: #b8ffd0; border: 1px solid #2f7a4a; border-radius: 8px; padding: 8px 14px; font: inherit; cursor: pointer; }
+  button.on { background: #2f7a4a; color: #fff; }
+  label { display: flex; gap: 6px; align-items: center; }
+  #now { font-family: monospace; opacity: .8; }
+</style></head><body>
+<canvas id="c" width="1280" height="720"></canvas>
+<div class="row" id="states"></div>
+<div class="row">
+  <label>speaking level <input id="speak" type="range" min="0" max="1" step="0.01" value="0"></label>
+  <label><input id="talk" type="checkbox"> fake speech</label>
+  <label>heard (someone else talks) <input id="hear" type="range" min="0" max="1" step="0.01" value="0"></label>
+  <label><input id="tour" type="checkbox"> tour (random state every 2.5 s)</label>
+  <label>speed <input id="speed" type="range" min="0.1" max="2" step="0.05" value="1"> <span id="sv">1×</span></label>
+</div>
+<div id="now"></div>
+<script>
+  const cv = document.getElementById("c"), face = CradleFace.create(cv, { name: new URLSearchParams(location.search).get("name") || "Matěj 2.0" });
+  const states = ["idle", ...CradleFace.states.filter((s) => !["idle", "listening", "speaking"].includes(s))];
+  let state = "idle"; const box = document.getElementById("states"), btns = {};
+  const pick = (s) => { state = s; for (const k in btns) btns[k].classList.toggle("on", k === s); };
+  for (const s of states) { const b = document.createElement("button"); b.textContent = s; b.onclick = () => pick(s); box.appendChild(b); btns[s] = b; }
+  pick("idle");
+  const $ = (id) => document.getElementById(id);
+  $("speed").oninput = () => $("sv").textContent = $("speed").value + "×";
+  let last = performance.now(), t = 0, nextTour = 0;
+  function frame(now) {
+    const dt = Math.min(.1, (now - last) / 1000) * +$("speed").value; last = now; t += dt;
+    if ($("tour").checked && t > nextTour) { pick(states[Math.floor(Math.random() * states.length)]); if (Math.random() < .4) $("talk").checked = !$("talk").checked; nextTour = t + 2.5; }
+    const speak = $("talk").checked ? Math.max(0, Math.sin(t * 17) * .5 + Math.sin(t * 5.3) * .35) : +$("speak").value;
+    face.step(dt, { state: state === "idle" ? undefined : state, speak, hear: +$("hear").value });
+    face.draw();
+    $("now").textContent = "shown: " + face.state + "   (listening/speaking are automatic from the sliders; working/happy/confused are set by the agent)";
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+</script></body></html>

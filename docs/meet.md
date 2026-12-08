@@ -98,14 +98,15 @@ While someone speaks, `~/.cache/gchat/meet/<code>/diag.jsonl` records the partic
 
 ## Camera
 
-The bot never sends a real camera. `page.js` answers Meet's video `getUserMedia` with a 15 fps canvas track, so everyone sees the participant is an agent. `meet.video.mode`:
+The bot never sends a real camera. `page.js` answers Meet's video `getUserMedia` with a 24 fps canvas track. `meet.video.mode`:
 
-- `"avatar"` (default): a seamless 8 s loop rendered by [HyperFrames](https://github.com/heygen-com/hyperframes) from `meet/avatar/index.html` showing only `name` (= `botName`). Every tween is periodic in 8 s (full turns, yoyo pairs), so the last frame flows into the first. It's cached as `~/.cache/gchat/meet/avatar/<hash>.mp4`, keyed on name + subtitle + composition. The first join with a new name renders in the background and uses `"card"` for that meeting; `gchat-meet avatar` renders it ahead of time. Needs Node >= 22 (nvm's newest is used under systemd) and ffmpeg. A text-free dot in the corner shows state: green while speaking, amber while working on a task.
-- `"card"`: a live canvas card (name, status line, ring following the TTS level). No dependencies.
-- `"file"` (implied by `file`): `{"video": {"file": "/path/clip.mp4", "label": "AI agent of …"}}`. The clip loops with `label` as a pill.
+- `"face"` (default): an original 1950s-cartoon head in CRT phosphor green (`meet/avatar/face.js`), drawn live. Each feature (head sway and tilt, brows, lids, pupils, squint, smile, mouth open/width/shift, the thought bubble) is a critically damped spring chasing the pose of the current state. A state change only moves targets, so expressions always morph, never cut.
+  - `listening` comes on automatically when remote audio is heard; `speaking` comes from the TTS level, which also drives the lips.
+  - `working` is set while a dispatched task runs. The agent can set `happy`, `confused`, `working` or `idle` with `gchat-meet face <code> <state>`.
+  - Try it in a browser: `meet/avatar/playground.html`. `gchat-meet face-demo` renders a demo reel with HyperFrames (`meet/avatar/index.html`, the same engine run as a frame source).
+- `"card"`: a plain canvas card with name and status line.
+- `"file"` (implied by `file`): `{"video": {"file": "/path/clip.mp4", "label": "…"}}`. The clip loops, with an optional label pill. Playwright's Chromium has no H.264/AAC, so non-webm files are transcoded once to VP9 720p into `~/.cache/gchat/meet/video/`; if that fails, the card is used.
 - `"off"`: the camera stays off.
-
-Playwright's Chromium has no H.264/AAC, so any non-webm file (avatar renders included) is transcoded once to VP9 720p 15 fps into `~/.cache/gchat/meet/video/`. A missing file or a failed ffmpeg falls back to the card. Edit the composition with `npx hyperframes preview meet/avatar`. To disable HyperFrames' usage telemetry, run `npx hyperframes telemetry disable` once.
 
 ## Known limits
 

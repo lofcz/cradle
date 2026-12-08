@@ -34,8 +34,8 @@ export type MeetConfig = {
   dispatcher: { model: string; effort?: "low" | "medium" | "high"; maxContextTurns: number };
   join: { headless: boolean | "xvfb"; signedInProfile?: string; leaveWhenAloneMin: number };
   speech: { silenceBeforeSpeakMs: number; bargeInMs: number };
-  /** what the bot's camera shows: a seamless HyperFrames loop (meet/avatar, rendered once per name), a live canvas card, a looping video file (any format ffmpeg reads; non-webm is transcoded once), or nothing */
-  video: { mode: "avatar" | "card" | "file" | "off"; file?: string; label: string; subtitle?: string };
+  /** what the bot's camera shows: the live morphing face (meet/avatar/face.js), a canvas card, a looping video file (non-webm transcoded once), or nothing */
+  video: { mode: "face" | "card" | "file" | "off"; file?: string; label: string };
 };
 export function loadConfig(): MeetConfig {
   const cfg = readJson(join(CONF, "config.json"));
@@ -49,6 +49,6 @@ export function loadConfig(): MeetConfig {
     dispatcher: { model: "haiku", effort: "low", maxContextTurns: 40, ...m.dispatcher },
     join: { headless: "xvfb", leaveWhenAloneMin: 5, ...m.join },
     speech: { silenceBeforeSpeakMs: 700, bargeInMs: 400, ...m.speech },
-    video: { mode: m.video?.file ? "file" : "avatar", label: "AI agent", subtitle: "AI agent", ...m.video },
+    video: { mode: m.video?.file ? "file" : "face", label: "", ...m.video },
   };
 }

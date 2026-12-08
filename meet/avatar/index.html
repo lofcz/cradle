@@ -1,65 +1,34 @@
 <!doctype html>
-<!-- The bot's camera loop. Every tween is periodic in 8 s (full turns, yoyo pairs), so frame N-1 flows into frame 0 with no seam.
-     Rendered by `gchat-meet avatar` (HyperFrames) into ~/.cache/gchat/meet/avatar/<name>.webm; page.js loops it and overlays the live status. -->
+<!-- Demo reel of the face engine (face.js, the same code page.js runs live in Meet): idle -> listening -> speaking -> working -> happy -> confused -> idle.
+     Render: npx hyperframes render meet/avatar --variables '{"name":"Matěj 2.0"}'   (gchat-meet face-demo does this) -->
 <html lang="en" data-resolution="landscape"
-  data-composition-variables='[
-    {"id":"name","type":"string","label":"Bot name","description":"Display name of the AI participant","default":"Matěj 2.0"}
-  ]'>
+  data-composition-variables='[{"id":"name","type":"string","label":"Bot name","description":"Display name of the AI participant","default":"Matěj 2.0"}]'>
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=1280, height=720" />
-    <script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>
-    <style>
-      * { margin: 0; padding: 0; box-sizing: border-box; }
-      html, body { width: 1280px; height: 720px; overflow: hidden; background: #070b1a; }
-      #root { position: relative; width: 100%; height: 100%; font-family: "Inter", "Noto Sans", sans-serif; color: #fff; }
-      .aurora { position: absolute; left: 640px; top: 300px; width: 0; height: 0; }
-      .blob { position: absolute; border-radius: 50%; }
-      #b1 { width: 900px; height: 900px; left: -750px; top: -520px; background: radial-gradient(closest-side, rgba(109,40,217,.55), rgba(109,40,217,0)); }
-      #b2 { width: 800px; height: 800px; left: -50px; top: -300px; background: radial-gradient(closest-side, rgba(8,145,178,.45), rgba(8,145,178,0)); }
-      #b3 { width: 700px; height: 700px; left: -400px; top: -50px; background: radial-gradient(closest-side, rgba(190,24,93,.30), rgba(190,24,93,0)); }
-      .center { position: absolute; left: 640px; top: 300px; }
-      .ring { position: absolute; border-radius: 50%; border: 2px solid rgba(196,181,253,.28); transform: translate(-50%,-50%); }
-      #r1 { width: 300px; height: 300px; }
-      #r2 { width: 380px; height: 380px; border-style: dashed; border-color: rgba(103,232,249,.25); }
-      #r3 { width: 470px; height: 470px; border-color: rgba(196,181,253,.14); }
-      .dot { position: absolute; width: 14px; height: 14px; border-radius: 50%; left: 50%; top: -7px; margin-left: -7px; background: #a5f3fc; box-shadow: 0 0 18px #67e8f9; }
-      #r2 .dot { background: #ddd6fe; box-shadow: 0 0 18px #a78bfa; width: 10px; height: 10px; top: -5px; margin-left: -5px; }
-      #r3 .dot { background: #f9a8d4; box-shadow: 0 0 16px #ec4899; width: 8px; height: 8px; top: -4px; margin-left: -4px; }
-      #halo { position: absolute; width: 270px; height: 270px; border-radius: 50%; transform: translate(-50%,-50%);
-              background: conic-gradient(from 0deg, #8b5cf6, #06b6d4, #ec4899, #8b5cf6); -webkit-mask: radial-gradient(closest-side, #000 72%, transparent 100%); mask: radial-gradient(closest-side, #000 72%, transparent 100%); opacity: .8; }
-      #orb { position: absolute; width: 220px; height: 220px; border-radius: 50%; transform: translate(-50%,-50%);
-             background: radial-gradient(circle at 35% 30%, #c4b5fd 0%, #7c3aed 38%, #0e7490 100%);
-             box-shadow: inset 0 -20px 50px rgba(0,0,0,.35), 0 0 60px rgba(139,92,246,.5);
-             display: flex; align-items: center; justify-content: center; }
-      #name { position: absolute; left: 0; right: 0; top: 570px; text-align: center; font-size: 54px; font-weight: 700; letter-spacing: -.02em; }
-    </style>
+    <style>* { margin: 0; padding: 0; } html, body { width: 1280px; height: 720px; overflow: hidden; background: #010803; } canvas { display: block; }</style>
+    <script src="face.js"></script>
   </head>
   <body>
-    <div id="root" data-composition-id="main" data-start="0" data-duration="8" data-width="1280" data-height="720">
-      <div class="aurora" id="aur"><div class="blob" id="b1"></div><div class="blob" id="b2"></div><div class="blob" id="b3"></div></div>
-      <div class="center">
-        <div class="ring" id="r3"><div class="dot"></div></div>
-        <div class="ring" id="r2"><div class="dot"></div></div>
-        <div class="ring" id="r1"><div class="dot"></div></div>
-        <div id="halo"></div>
-        <div id="orb"></div>
-      </div>
-      <h1 id="name" class="clip" data-start="0" data-duration="8" data-track-index="0" data-var-text="name">Matěj 2.0</h1>
+    <div id="root" data-composition-id="main" data-start="0" data-duration="20" data-width="1280" data-height="720" data-no-timeline>
+      <canvas id="scene" class="clip" width="1280" height="720" data-start="0" data-duration="20" data-track-index="0" data-no-timeline></canvas>
     </div>
     <script>
-      const tl = gsap.timeline({ paused: true });
-      const L = 8;
-      tl.to("#aur", { rotation: 360, duration: L, ease: "none" }, 0);
-            tl.fromTo("#r1", { rotation: 0 }, { rotation: 360, duration: L, ease: "none" }, 0);
-      tl.fromTo("#r2", { rotation: 0 }, { rotation: -360, duration: L, ease: "none" }, 0);
-      tl.fromTo("#r3", { rotation: 0 }, { rotation: 720, duration: L, ease: "none" }, 0);
-      tl.fromTo("#halo", { rotation: 0 }, { rotation: 360 * 2, duration: L, ease: "none" }, 0);
-      tl.fromTo("#orb", { scale: 1 }, { scale: 1.06, duration: L / 4, ease: "sine.inOut", yoyo: true, repeat: 3 }, 0);
-      tl.fromTo("#halo", { scale: 1 }, { scale: 1.12, duration: L / 4, ease: "sine.inOut", yoyo: true, repeat: 3 }, 0);
-      tl.fromTo(".ring", { opacity: 1 }, { opacity: .55, duration: L / 2, ease: "sine.inOut", yoyo: true, repeat: 1, stagger: 0 }, 0);
-      window.__timelines["main"] = tl;
-      tl.seek(0);
+      const SCRIPT = [[0, "idle"], [3, "listening"], [6, "speaking"], [10, "working"], [14, "happy"], [16.5, "confused"], [18.5, "idle"]];
+      const at = (t) => SCRIPT.filter(([s]) => s <= t).pop()[1];
+      // deterministic fake inputs: someone talking while "listening", syllables while "speaking"
+      const inputs = (t) => { const s = at(t); return {
+        state: ["working", "happy", "confused"].includes(s) ? s : undefined,
+        hear: s === "listening" ? .2 : 0,
+        speak: s === "speaking" ? Math.max(0, Math.sin(t * 17) * .5 + Math.sin(t * 5.3) * .35) : 0 }; };
+      const name = (window.__hyperframes && window.__hyperframes.getVariables && window.__hyperframes.getVariables().name) || "Matěj 2.0";
+      let face, simT = 0; const DT = 1 / 60, cv = document.getElementById("scene");
+      const reset = () => { face = CradleFace.create(cv, { name }); simT = 0; };
+      reset();
+      window.__hyperframes.registerFrameSource({
+        element: cv, ready: Promise.resolve(),
+        render: (t) => { if (t < simT - 1e-6) reset(); while (simT + DT <= t + 1e-9) { face.step(DT, inputs(simT)); simT += DT; } face.draw(); },
+      });
     </script>
   </body>
 </html>

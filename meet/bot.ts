@@ -6,7 +6,8 @@ import { join, dirname } from "node:path";
 
 export type Bot = { status(text: string): Promise<void>; roster(): Promise<{ id: string; name: string }[]>; diag(): Promise<any>; page: Page; close(): Promise<void>; play(pcm24: Uint8Array): Promise<number>; stop(): Promise<void>; playingMs(): Promise<number>; chat(text: string): Promise<void>; leave(): Promise<void>; inCall(): Promise<boolean>; participants(): Promise<number>; shot(path: string): Promise<void> };
 
-const PAGE_JS = readFileSync(join(dirname(new URL(import.meta.url).pathname), "page.js"), "utf8");
+const HERE = dirname(new URL(import.meta.url).pathname);
+const PAGE_JS = readFileSync(join(HERE, "avatar/face.js"), "utf8") + "\n" + readFileSync(join(HERE, "page.js"), "utf8");
 
 export async function joinMeet(o: { onTitle?(t: string): void; onSpeaker?(e: { kind: string; name: string; text?: string }): void; shotOnFail?: string; url: string; name: string; profileDir?: string; headless: boolean; onAudio(pcm16: Uint8Array): void; log(...a: any[]): void; admitTimeoutMs?: number; video?: { mode: string; file?: string; label?: string } }): Promise<Bot> {
   const args = ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", "--autoplay-policy=no-user-gesture-required", "--lang=en-US", "--disable-blink-features=AutomationControlled", "--no-default-browser-check", "--disable-features=Translate"];

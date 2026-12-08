@@ -3,7 +3,7 @@
 // Speak: getUserMedia returns a WebAudio stream the host fills with PCM s16le 24 kHz (window.__cradlePlay); __cradleStop cuts it.
 (() => {
   if (window.__cradle) return; window.__cradle = true;
-  let ctx, dest, mix, proc, an, head = 0, live = [];
+  let ctx, dest, mix, proc, an, heard = 0, head = 0, live = [];
   const ensure = () => {
     if (ctx) return;
     ctx = new AudioContext({ sampleRate: 48000 });
@@ -15,6 +15,7 @@
     mix.connect(proc); proc.connect(mute); mute.connect(ctx.destination);
     proc.onaudioprocess = (e) => {
       const x = e.inputBuffer.getChannelData(0), n = Math.floor(x.length / 3), out = new Int16Array(n);
+      let ss = 0; for (let i = 0; i < x.length; i += 4) ss += x[i] * x[i]; heard = Math.min(1, Math.sqrt(ss / (x.length / 4)) * 6);
       for (let i = 0; i < n; i++) { const v = (x[3 * i] + x[3 * i + 1] + x[3 * i + 2]) / 3; out[i] = Math.max(-1, Math.min(1, v)) * 32767; }
       const b = new Uint8Array(out.buffer); let s = ""; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
       if (window.__cradleAudio) window.__cradleAudio(btoa(s));
@@ -31,6 +32,11 @@
     if (cv) return cv;
     cv = document.createElement("canvas"); cv.width = 1280; cv.height = 720; const g = cv.getContext("2d");
     const V = CFG.video || {}; let vid = null;
+    if (V.mode === "face" && window.CradleFace) {
+      const face = window.CradleFace.create(cv, { name: CFG.name }); let last = performance.now();
+      const tick = () => { const now = performance.now(), dt = Math.min(.2, (now - last) / 1000); last = now; face.step(dt, { speak: level(), hear: heard, state: status }); face.draw(); };
+      setInterval(tick, 40); tick(); return cv;
+    }
     if (V.mode === "file" && window.__cradleVideoFile) {
       vid = document.createElement("video"); vid.muted = true; vid.loop = true; vid.playsInline = true;
       window.__cradleVideoFile().then((b64) => fetch("data:video/webm;base64," + b64)).then((r) => r.blob()).then((b) => { vid.src = URL.createObjectURL(b); return vid.play(); }).catch(() => { vid = null; });
@@ -43,11 +49,11 @@
     };
     const draw = () => {
       lvl = Math.max(level(), lvl * 0.8);
-      const W = cv.width, H = cv.height, sub = status || (lvl > 0.05 ? "speaking" : (V.label || "AI agent") + " · listening");
+      const W = cv.width, H = cv.height, sub = ({ working: "working on it…", confused: "hm?" })[status] || (lvl > 0.05 ? "speaking" : (V.label || "AI agent") + " · listening");
       if (vid && vid.readyState >= 2) {
         const s = Math.max(W / vid.videoWidth, H / vid.videoHeight), w = vid.videoWidth * s, h = vid.videoHeight * s;
         g.drawImage(vid, (W - w) / 2, (H - h) / 2, w, h);
-        if (V.label) pill(28, 28, status || V.label, lvl);
+        if (V.label) pill(28, 28, V.label, lvl);
         else if (status || lvl > 0.05) { g.fillStyle = status ? "#fbbf24" : "#34d399"; g.beginPath(); g.arc(52, 52, 12 + lvl * 8, 0, 7); g.fill(); } // no text: a dot, green = speaking, amber = working
         return;
       }
@@ -84,7 +90,7 @@
     const out = new MediaStream();
     if (c && c.audio) dest.stream.getAudioTracks().forEach((t) => out.addTrack(t));
     if (c && c.video) {
-      if (CFG.video && CFG.video.mode !== "off") out.addTrack(camera().captureStream(15).getVideoTracks()[0]);
+      if (CFG.video && CFG.video.mode !== "off") out.addTrack(camera().captureStream(24).getVideoTracks()[0]);
       else { try { (await gum({ video: c.video })).getVideoTracks().forEach((t) => out.addTrack(t)); } catch (e) {} }
     }
     return out;
