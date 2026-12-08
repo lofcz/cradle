@@ -6,6 +6,7 @@
 //   gchat-meet chat <code> <text>         post into the meeting chat
 //   gchat-meet transcript <code> [-n 50]  recent transcript
 //   gchat-meet login                      sign the bot's browser profile into Google once (needed for meetings closed to guests)
+//   gchat-meet avatar [--name "Bot"]           render the camera loop (HyperFrames) now instead of on the first join
 //   gchat-meet leave <code> | list | selftest
 import { mkdirSync, writeFileSync, readFileSync, appendFileSync, readdirSync, existsSync, realpathSync } from "node:fs";
 import { join } from "node:path";
@@ -58,6 +59,7 @@ if (cmd === "login") {
   console.log("Saved: meetings now join with this profile (meet.join.signedInProfile).");
   process.exit(0);
 }
+if (cmd === "avatar") { const c0 = loadConfig(); const { renderAvatar } = await import("./avatar"); const p = await renderAvatar(flag("name") ?? c0.botName, c0.video.subtitle ?? "AI agent", console.error); console.log(p ?? "render failed"); process.exit(p ? 0 : 1); }
 if (cmd === "selftest") { await (await import("./selftest")).selftest(args.join(" ") || undefined); process.exit(0); }
 if (cmd !== "run") { console.log(readFileSync(self, "utf8").split("\n").slice(0, 9).filter((l) => l.startsWith("//")).map((l) => l.slice(3)).join("\n")); process.exit(cmd ? 1 : 0); }
 
@@ -194,7 +196,14 @@ try {
   // each meeting works on its own copy of the signed-in profile (Chromium locks a profile to one process)
   let profileDir = profile;
   if (profile && existsSync(profile)) { profileDir = join(dir, "profile"); Bun.spawnSync(["rm", "-rf", profileDir]); Bun.spawnSync(["cp", "-a", profile, profileDir]); for (const f of ["SingletonLock", "SingletonCookie", "SingletonSocket"]) Bun.spawnSync(["rm", "-f", join(profileDir, f)]); }
-  bot = await joinMeet({ onTitle: (t) => { state.title = t; saveState(); log("meeting title:", t); }, onSpeaker, shotOnFail: join(dir, "join-failed-" + new Date().toISOString().slice(11, 19).replace(/:/g, "") + ".png"), url, name: botName, profileDir, headless: cfg.join.headless === true, video: cfg.video, log, onAudio: (pcm) => stt.write(pcm) });
+  let video: any = cfg.video;
+  if (video.mode === "avatar") {
+    const { avatarPath, renderAvatar } = await import("./avatar");
+    const p = avatarPath(botName, video.subtitle ?? "AI agent");
+    if (existsSync(p)) video = { mode: "file", file: p, label: "" };
+    else { renderAvatar(botName, video.subtitle ?? "AI agent", log); video = { ...video, mode: "card" }; log("avatar: not rendered yet, card for this meeting"); }
+  }
+  bot = await joinMeet({ onTitle: (t) => { state.title = t; saveState(); log("meeting title:", t); }, onSpeaker, shotOnFail: join(dir, "join-failed-" + new Date().toISOString().slice(11, 19).replace(/:/g, "") + ".png"), url, name: botName, profileDir, headless: cfg.join.headless === true, video, log, onAudio: (pcm) => stt.write(pcm) });
 } catch (e: any) {
   state.status = "failed"; state.error = String(e?.message ?? e); saveState(); log(state.error);
   try { const { chromium } = await import("playwright-core"); } catch {}

@@ -47,7 +47,7 @@
       if (vid && vid.readyState >= 2) {
         const s = Math.max(W / vid.videoWidth, H / vid.videoHeight), w = vid.videoWidth * s, h = vid.videoHeight * s;
         g.drawImage(vid, (W - w) / 2, (H - h) / 2, w, h);
-        pill(28, 28, status || V.label || "AI agent", lvl);
+        const pt = status || (lvl > 0.05 ? "speaking" : V.label); if (pt) pill(28, 28, pt, lvl);
         return;
       }
       const bg = g.createLinearGradient(0, 0, W, H); bg.addColorStop(0, "#0f172a"); bg.addColorStop(1, "#312e81"); g.fillStyle = bg; g.fillRect(0, 0, W, H);

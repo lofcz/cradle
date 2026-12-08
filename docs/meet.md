@@ -98,11 +98,14 @@ While someone speaks, `~/.cache/gchat/meet/<code>/diag.jsonl` records the partic
 
 ## Camera
 
-The bot never sends a real camera. `page.js` answers Meet's video `getUserMedia` with a 15 fps canvas track, so everyone can see the participant is an agent:
+The bot never sends a real camera. `page.js` answers Meet's video `getUserMedia` with a 15 fps canvas track, so everyone sees the participant is an agent. `meet.video.mode`:
 
-- `meet.video.mode: "card"` (the default): a generated card with `botName` and a status line ("AI agent · listening", "speaking", "working on it…" while a task runs). A ring around it follows the TTS output level.
-- `meet.video.mode: "file"` (set automatically when `file` is given): `{"video": {"file": "/path/clip.mp4", "label": "AI agent of …"}}`. The clip loops, with `label` as a pill in the top-left corner. Playwright's Chromium can't decode H.264/AAC, so non-webm files are transcoded once with ffmpeg (VP9, 720p, 15 fps, no audio) into `~/.cache/gchat/meet/video/`. If the file is missing or ffmpeg fails, it falls back to the card.
-- `"off"`: the camera stays off in the lobby.
+- `"avatar"` (default): a seamless 8 s loop rendered by [HyperFrames](https://github.com/heygen-com/hyperframes) from `meet/avatar/index.html` with variables `name` (= `botName`) and `subtitle` (`meet.video.subtitle`, default "AI agent"). Every tween is periodic in 8 s (full turns, yoyo pairs), so the last frame flows into the first. It's cached as `~/.cache/gchat/meet/avatar/<hash>.mp4`, keyed on name + subtitle + composition. The first join with a new name renders in the background and uses `"card"` for that meeting; `gchat-meet avatar` renders it ahead of time. Needs Node >= 22 (nvm's newest is used under systemd) and ffmpeg. A pill shows "speaking" / "working on it…" over the loop.
+- `"card"`: a live canvas card (name, status line, ring following the TTS level). No dependencies.
+- `"file"` (implied by `file`): `{"video": {"file": "/path/clip.mp4", "label": "AI agent of …"}}`. The clip loops with `label` as a pill.
+- `"off"`: the camera stays off.
+
+Playwright's Chromium has no H.264/AAC, so any non-webm file (avatar renders included) is transcoded once to VP9 720p 15 fps into `~/.cache/gchat/meet/video/`. A missing file or a failed ffmpeg falls back to the card. Edit the composition with `npx hyperframes preview meet/avatar`. To disable HyperFrames' usage telemetry, run `npx hyperframes telemetry disable` once.
 
 ## Known limits
 
