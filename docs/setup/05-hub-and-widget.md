@@ -45,7 +45,7 @@ systemctl --user restart plasma-plasmashell
 Add "Chat monitors" to the panel. To place it, set the order in the panel config; Plasma ignores runtime reordering. From the widget you can:
 - create, pause or delete monitors and edit global or per-monitor rules (saving pushes them to the sessions);
 - see the last messages with their triage verdict;
-- open a monitor's session in Konsole (in its own `systemd-run --user --scope`, so restarting plasmashell does not kill it).
+- open a monitor's session in Konsole, as its own `systemd-run --user` unit. A plain child or a scope does not survive: Plasma's executable engine kills the processes it started when plasmashell exits.
 
 To start a session the widget asks the hub (`GET /open/<name>`, also `gchat-hub open <name>`) for the command for the monitor's CLI ([06-agents](06-agents.md)). For claude it runs `claude --resume <session>`, or `--session-id <uuid> -n gchat-<name>` for a new one, with the prompt:
 `You are the gchat monitor "<name>". Run gchat-hub brief <name> now and follow it; …`

@@ -410,7 +410,7 @@ const MEET_STATE = join(HOME, ".cache/gchat/meet");
 const meetCode = (s: string) => /([a-z]{3}-[a-z]{4}-[a-z]{3})/.exec(s)?.[1];
 function openTerminal(m: Mon) {
   openCommand(m).then((cmd) => {
-    Bun.spawn(["systemd-run", "--user", "--scope", "--quiet", "konsole", ...(m.cwd ? ["--workdir", m.cwd] : []), "-p", "tabtitle=gchat " + m.name, "-e", "bash", "-lc", cmd + "; exec bash"], { env: CLI_ENV, stdout: "ignore", stderr: "ignore" });
+    Bun.spawn(["systemd-run", "--user", "--collect", "--quiet", "konsole", ...(m.cwd ? ["--workdir", m.cwd] : []), "-p", "tabtitle=gchat " + m.name, "-e", "bash", "-lc", cmd + "; exec bash"], { env: CLI_ENV, stdout: "ignore", stderr: "ignore" });
   }).catch((e) => log("open", m.name, String(e)));
 }
 function removeMonitor(m: Mon, why: string) {
