@@ -61,7 +61,7 @@
   for (const s of ["auto", ...CradleFace.states]) { const b = document.createElement("button"); b.textContent = s; b.onclick = () => pick(s === "auto" ? undefined : s); $("states").appendChild(b); btns[s] = b; }
   pick(undefined);
   // the welcome: atomic plays once at the start, then hands over to the automatic states
-  let welcomeUntil = CradleFace.states.includes("atomic") ? 6.5 : 0; if (welcomeUntil) pick("atomic");
+  let welcomeUntil = CradleFace.states.includes("atomic") ? 7.2 : 0; if (welcomeUntil) pick("atomic");
   // speed: slider 0..1 maps log-wise to 0.05x..2x
   const speed = () => 0.05 * Math.pow(40, +$("speed").value);
   $("speed").oninput = () => ($("sv").textContent = speed().toFixed(2) + "×");
