@@ -1,4 +1,4 @@
-// Click on a Meet tab: the AI joins (or leaves, if it is already there). The badge shows its state for the tab's meeting.
+// Badge of Meet tabs: the AI's state in that meeting (the popup does join/leave).
 const HUB = "http://127.0.0.1:47823";
 const codeOf = (url) => (/^https:\/\/meet\.google\.com\/([a-z]{3}-[a-z]{4}-[a-z]{3})/.exec(url || "") || [])[1];
 const BADGE = { starting: ["…", "#888"], joining: ["…", "#888"], "in-call": ["ON", "#1a7f37"], failed: ["!", "#c62828"], ended: ["", "#888"], none: ["", "#888"], down: ["×", "#c62828"] };
@@ -19,20 +19,6 @@ async function show(tabId, url) {
   await chrome.action.setTitle({ tabId, title });
 }
 
-chrome.action.onClicked.addListener(async (tab) => {
-  const code = codeOf(tab.url);
-  if (!code) return show(tab.id, tab.url);
-  try {
-    const m = (await meetings()).find((x) => x.code === code);
-    if (m && ["in-call", "joining", "starting"].includes(m.status)) await fetch(HUB + "/meets/" + code + "/leave", { method: "POST" });
-    else {
-      await chrome.action.setBadgeText({ tabId: tab.id, text: "…" });
-      const r = await fetch(HUB + "/meets", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url: "https://meet.google.com/" + code }) });
-      if (!r.ok) { const e = await r.json().catch(() => ({})); await chrome.action.setBadgeText({ tabId: tab.id, text: "!" }); await chrome.action.setTitle({ tabId: tab.id, title: "Failed: " + (e.error || r.status) }); return; }
-    }
-  } catch { /* hub down: show() reports it */ }
-  setTimeout(() => show(tab.id, tab.url), 800);
-});
 chrome.tabs.onUpdated.addListener((id, info, tab) => { if (info.url || info.status === "complete") show(id, tab.url); });
 chrome.tabs.onActivated.addListener(async ({ tabId }) => { const t = await chrome.tabs.get(tabId); show(tabId, t.url); });
 // keep the badge of Meet tabs current while the AI joins/leaves

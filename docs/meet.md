@@ -40,10 +40,13 @@ Each meeting gets its own temporary monitor `meet-<code>` (`kind: "meet"`) with 
 
 Start one with any of:
 - **Widget → Meets tab:** paste a link, pick the agent, click Join. The tab lists meetings with status, participants and the last lines, and has buttons to open the meeting, open the agent session, and take the AI out.
-- **Chromium extension** (`chrome-extension/`): on a Meet tab, one click sends the AI in, and a second click takes it out. The badge shows `…` (joining, admit it in Meet), `ON` (in the call), `!` (failed) or `×` (hub down).
+- **Chromium extension** (`chrome-extension/`): the popup on a Meet tab shows the AI's status, participants and last lines, with an agent picker, Join, "Take the AI out" and "Agent log". The badge shows `…` (joining, admit it in Meet), `ON` (in the call), `!` (failed) or `×` (hub down).
 - `curl -X POST 127.0.0.1:47823/meets -H 'Content-Type: application/json' -d '{"url":"https://meet.google.com/abc-defg-hij","agent":"claude"}'`
 
-The hub (`POST /meets`) creates the monitor and runs `gchat-meet join <url> --monitor meet-<code>`. For a claude monitor it also opens the session in Konsole, in its own systemd scope, unless `meet.openTerminal` is false. Push agents get their session on the first task. When the bot leaves or fails to join, the monitor is marked `ended` and removed after `meet.keepEndedMin` (default 30). Other endpoints: `GET /meets`, `POST /meets/<code>/leave`.
+The hub (`POST /meets`) creates the monitor (`headless: true`), runs `gchat-meet join <url> --monitor meet-<code>` and starts the agent session immediately, without a terminal:
+- **claude:** one persistent `claude -p --input-format stream-json --output-format stream-json` process per meeting. The brief is the first message, and each task is pushed in as a new user message; the CLI queues them. It runs with `--permission-mode bypassPermissions` (override with `meet.claudeArgs`) and with `--settings '{"env":{"ANTHROPIC_API_KEY":""}}'`, so a key exported by `~/.claude/settings.json` is not used and the subscription is. Being headless, there is no workspace-trust prompt.
+- **codex/cx/agy:** as in [06-agents](setup/06-agents.md).
+- The session's activity (text, tool calls, results, turn ends) is rendered to `~/.cache/gchat/hub/meet-<code>.log`. The widget's terminal button and the extension's "Agent log" open it with `tail -F`. When the bot leaves or fails to join, the monitor is marked `ended` and removed after `meet.keepEndedMin` (default 30). Other endpoints: `GET /meets`, `POST /meets/<code>/leave`.
 
 **Installing the extension:** `chrome://extensions` → Developer mode on → Load unpacked → select `chrome-extension/`. Its ID is fixed by the `key` in the manifest (`lkoalbmbjnhhmgkojmpgjppknknmkfmp`). The hub accepts browser requests only from that origin; `config.extensionIds` overrides the list. Requests with any other `Origin`, or cross-site `Sec-Fetch-Site`, get 403, so web pages can't drive the local hub. The CLI and widget send no Origin.
 

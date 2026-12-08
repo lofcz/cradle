@@ -234,11 +234,11 @@ PlasmoidItem {
                                     ColumnLayout {
                                         spacing: 0; Layout.fillWidth: true
                                         RowLayout { PC.Label { text: modelData.code; font.bold: true } PC.Label { text: modelData.agent + (modelData.roster.length ? " · " + modelData.roster.join(", ") : ""); color: Kirigami.Theme.disabledTextColor; elide: Text.ElideRight; Layout.fillWidth: true } }
-                                        PC.Label { text: modelData.status + (modelData.started ? " · " + root.ago(modelData.started) : "") + (modelData.error ? " · " + modelData.error : ""); color: root.meetColor(modelData.status); font: Kirigami.Theme.smallFont; elide: Text.ElideRight; Layout.fillWidth: true }
+                                        PC.Label { text: modelData.status + (modelData.working ? " · working" : "") + (modelData.started ? " · " + root.ago(modelData.started) : "") + (modelData.error ? " · " + modelData.error : ""); color: root.meetColor(modelData.status); font: Kirigami.Theme.smallFont; elide: Text.ElideRight; Layout.fillWidth: true }
                                     }
                                     PC.ToolButton { icon.name: "internet-web-browser"; onClicked: Qt.openUrlExternally(modelData.url); PC.ToolTip.text: "Open the meeting"; PC.ToolTip.visible: hovered }
-                                    PC.ToolButton { icon.name: "utilities-terminal"; enabled: !modelData.sessionAlive && root.meetMonitor(modelData) !== undefined
-                                        onClicked: root.openSession(root.meetMonitor(modelData)); PC.ToolTip.text: modelData.sessionAlive ? "Agent session is open" : "Open the agent session"; PC.ToolTip.visible: hovered }
+                                    PC.ToolButton { icon.name: "utilities-terminal"; enabled: root.meetMonitor(modelData) !== undefined
+                                        onClicked: root.openSession(root.meetMonitor(modelData)); PC.ToolTip.text: "Agent log (live)"; PC.ToolTip.visible: hovered }
                                     PC.ToolButton { icon.name: "call-stop"; visible: modelData.status !== "ended" && modelData.status !== "failed"; onClicked: root.leaveMeet(modelData.code); PC.ToolTip.text: "Take the AI out of the meeting"; PC.ToolTip.visible: hovered }
                                 }
                                 Repeater {

@@ -58,7 +58,7 @@ if (cmd && cmd !== "serve") {
 
 // ---------------------------------------------------------------- daemon
 type Agent = "claude" | "codex" | "cx" | "agy";
-type Mon = { kind?: "meet"; meeting?: string; url?: string; ended?: number; name: string; space: string; cwd?: string; session?: string; paused?: boolean; dm?: boolean; pull?: string; wsSub?: string; created?: string; triage?: boolean; agent?: Agent; agentArgs?: string[] };
+type Mon = { headless?: boolean; kind?: "meet"; meeting?: string; url?: string; ended?: number; name: string; space: string; cwd?: string; session?: string; paused?: boolean; dm?: boolean; pull?: string; wsSub?: string; created?: string; triage?: boolean; agent?: Agent; agentArgs?: string[] };
 type Ev = Record<string, any>;
 const MONS = join(DIR, "monitors.json");
 const QUEUES = join(CACHE, "queues.json");
@@ -73,7 +73,7 @@ const rulesFile = (n: string) => join(DIR, (mons.find((x) => x.name === n)?.kind
 const globalText = () => readText(join(DIR, "global.md"));
 
 // per-monitor runtime: queue survives restarts, the rest is live state
-type Rt = { queue: Ev[]; recent: Ev[]; incoming?: Ev[]; triageAt?: number; triageTimer?: any; triaging?: boolean; waiter?: (s: string) => void; armedAt?: number; lastWait?: number; lastDelivered?: number; rulesSeen?: string; sessionAlive?: boolean; pushing?: boolean; pushError?: string; retryTimer?: any };
+type Rt = { queue: Ev[]; recent: Ev[]; incoming?: Ev[]; triageAt?: number; triageTimer?: any; triaging?: boolean; waiter?: (s: string) => void; armedAt?: number; lastWait?: number; lastDelivered?: number; rulesSeen?: string; sessionAlive?: boolean; turnActive?: boolean; pushing?: boolean; pushError?: string; retryTimer?: any };
 const saved = readJson(QUEUES, {});
 const rt: Record<string, Rt> = {};
 const R = (n: string): Rt => (rt[n] ??= { queue: saved[n]?.queue ?? [], recent: saved[n]?.recent ?? [], rulesSeen: saved[n]?.rulesSeen, lastDelivered: saved[n]?.lastDelivered });
@@ -135,7 +135,8 @@ function claudeBin() {
 //   agy:       `agy --conversation <id> -p …` headless; held while the conversation is open interactively
 const AGENTS: Agent[] = ["claude", "codex", "cx", "agy"];
 const agentOf = (m: Mon): Agent => (AGENTS.includes(m.agent as Agent) ? m.agent : AGENTS.includes(CFG.defaultAgent) ? CFG.defaultAgent : "claude") as Agent;
-const isPush = (m: Mon) => agentOf(m) !== "claude";
+// claude normally waits by itself in an interactive session; headless claude monitors (meetings) are pushed into a persistent -p session
+const isPush = (m: Mon) => agentOf(m) !== "claude" || !!m.headless;
 const binOf = (a: Agent) => a === "claude" ? claudeBin() : (Bun.which(a) ?? join(HOME, ".local/bin", a));
 // Headless turns cannot ask for approval: by default they run with full access (override per monitor or in config.agentArgs).
 const DEFAULT_ARGS: Record<Agent, string[]> = { claude: [], codex: ["-s", "danger-full-access"], cx: ["-s", "danger-full-access"], agy: ["--dangerously-skip-permissions"] };
@@ -151,6 +152,45 @@ async function run(c: string[], o: { stdin?: string; cwd?: string; timeoutMs?: n
   return { out, err, code };
 }
 const fail = (what: string, x: { out: string; err: string; code: number }) => new Error(what + " exited " + x.code + ": " + (x.err.split("\n").filter((l) => l && !/rmcp::|^\s*$/.test(l)).slice(-3).join(" | ") || x.out.slice(-300)));
+// ---- headless claude: one persistent `claude -p` stream-json process per monitor; turns are queued by the CLI itself.
+// Its output is rendered to a readable log (~/.cache/gchat/hub/<name>.log) that the widget and extension show.
+const streams = new Map<string, { proc: ReturnType<typeof Bun.spawn>; id: string }>();
+const logOf = (n: string) => join(CACHE, n + ".log");
+function claudeStream(m: Mon, id: string, resume: boolean) {
+  const cur = streams.get(m.name); if (cur && cur.id === id && cur.proc.exitCode === null) return cur;
+  const args = [claudeBin(), "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+    resume ? "--resume" : "--session-id", id, "-n", "gchat-" + m.name,
+    // settings.json may export ANTHROPIC_API_KEY; headless runs would bill it instead of the subscription (interactive ones ask)
+    "--settings", JSON.stringify({ env: { ANTHROPIC_API_KEY: "" } }), ...(m.agentArgs ?? CFG.meet?.claudeArgs ?? ["--permission-mode", "bypassPermissions"])];
+  const proc = Bun.spawn(args, { env: CLI_ENV, stdin: "pipe", stdout: "pipe", stderr: "pipe", cwd: m.cwd && existsSync(m.cwd) ? m.cwd : HOME });
+  const s = { proc, id }; streams.set(m.name, s);
+  const out = (line: string) => { try { require("node:fs").appendFileSync(logOf(m.name), line + "\n"); } catch {} };
+  out("── " + new Date().toLocaleString("cs-CZ") + " session " + id + (resume ? " (resumed)" : ""));
+  (async () => {
+    const dec = new TextDecoder(); let buf = "";
+    for await (const chunk of proc.stdout as any as AsyncIterable<Uint8Array>) {
+      buf += dec.decode(chunk, { stream: true }); let i: number;
+      while ((i = buf.indexOf("\n")) >= 0) {
+        const l = buf.slice(0, i); buf = buf.slice(i + 1); let e: any; try { e = JSON.parse(l); } catch { continue; }
+        const r = R(m.name);
+        if (e.type === "assistant") { r.turnActive = true; for (const b of e.message?.content ?? []) { if (b.type === "text" && b.text.trim()) out("● " + b.text.trim()); else if (b.type === "tool_use") out("  → " + b.name + " " + JSON.stringify(b.input).slice(0, 240)); } }
+        else if (e.type === "user") { for (const b of e.message?.content ?? []) if (b.type === "tool_result") out("  ← " + String(typeof b.content === "string" ? b.content : JSON.stringify(b.content)).replace(/\s+/g, " ").slice(0, 200)); }
+        else if (e.type === "result") { r.turnActive = false; out("  ✓ turn done in " + Math.round((e.duration_ms ?? 0) / 1000) + " s" + (e.is_error ? " (error: " + String(e.result).slice(0, 200) + ")" : "")); }
+      }
+    }
+    out("── session process exited (" + proc.exitCode + ")"); R(m.name).turnActive = false;
+    if (streams.get(m.name) === s) streams.delete(m.name);
+  })();
+  (async () => { const t = await new Response(proc.stderr).text(); if (t.trim()) out("stderr: " + t.trim().slice(0, 500)); })();
+  return s;
+}
+function streamSend(m: Mon, id: string, text: string, resume: boolean) {
+  const s = claudeStream(m, id, resume);
+  (s.proc.stdin as any).write(JSON.stringify({ type: "user", message: { role: "user", content: text } }) + "\n"); (s.proc.stdin as any).flush?.();
+  R(m.name).turnActive = true;
+}
+function stopStream(n: string) { const s = streams.get(n); if (s) { try { s.proc.kill(); } catch {} streams.delete(n); } }
+
 // a new session for a push agent: the first turn is the brief (+ any events); returns the session id
 async function startSession(m: Mon, prompt: string): Promise<string> {
   const a = agentOf(m), bin = binOf(a);
@@ -168,10 +208,12 @@ async function startSession(m: Mon, prompt: string): Promise<string> {
     if (!id) throw fail("agy", x);
     return id;
   }
+  if (m.headless) { const id = crypto.randomUUID(); streamSend(m, id, prompt, false); return id; }
   throw new Error("claude sessions are started from a terminal (GET /open/<name>)");
 }
 async function pushTurn(m: Mon, text: string) {
   const a = agentOf(m), bin = binOf(a);
+  if (a === "claude") { const live = streams.get(m.name); streamSend(m, m.session!, text, !(live && live.id === m.session)); return; }
   if (a === "codex" || a === "cx") {
     const x = await run([bin, "queue", ...daemonArgs(a), "--thread", m.session!, "--message", text, "--resume"], { cwd: m.cwd, timeoutMs: 120_000 });
     if (x.code !== 0) throw fail(a + " queue", x);
@@ -200,6 +242,10 @@ const sq = (s: string) => "'" + s.replace(/'/g, "'\\''") + "'";
 // the command a terminal runs to open (or create) the monitor's session
 async function openCommand(m: Mon): Promise<string> {
   const a = agentOf(m), bin = sq(a === "claude" ? "claude" : a);
+  if (a === "claude" && m.headless) {   // watch the headless session's log; no terminal session of its own
+    if (!m.session) { const id = await startSession(m, brief(m)); setSession(m.name, id); }
+    return "tail -n 300 -F " + sq(logOf(m.name));
+  }
   if (a === "claude") {
     const prompt = sq("You are the gchat monitor \"" + m.name + "\". Run gchat-hub brief " + m.name + " now and follow it; replace any older chat-watching setup you had (stop old wait-*.ts or gchat watch background tasks).");
     if (m.session) return "claude --resume " + sq(m.session) + " " + prompt;
@@ -414,6 +460,7 @@ function openTerminal(m: Mon) {
   }).catch((e) => log("open", m.name, String(e)));
 }
 function removeMonitor(m: Mon, why: string) {
+  stopStream(m.name);
   R(m.name).waiter?.(JSON.stringify({ type: "superseded", note: why }) + "\n");
   mons = mons.filter((x) => x !== m); delete rt[m.name]; saveMons(); persist(); syncLoops();
   if (m.kind !== "meet") try { renameSync(rulesFile(m.name), rulesFile(m.name) + ".removed"); } catch {}
@@ -426,11 +473,13 @@ async function startMeeting(url: string, o: { agent?: Agent; cwd?: string }) {
   const name = "meet-" + c; let m = mons.find((x) => x.name === name);
   if (m && !m.ended) return { monitor: m, existing: true };
   if (m) removeMonitor(m, "rejoining");
-  m = { kind: "meet", meeting: c, url: "https://meet.google.com/" + c, name, space: "meet:" + c, agent: o.agent ?? CFG.meet?.agent, cwd: o.cwd ?? CFG.meet?.cwd ?? HOME, triage: false, created: new Date().toISOString() };
+  const agent: Agent | undefined = o.agent ?? CFG.meet?.agent;
+  m = { headless: true, kind: "meet", meeting: c, url: "https://meet.google.com/" + c, name, space: "meet:" + c, agent, cwd: o.cwd ?? CFG.meet?.cwd ?? HOME, triage: false, created: new Date().toISOString() };
   mons = [...mons, m]; saveMons();
   const j = await run(["gchat-meet", "join", m.url!, "--monitor", name], { timeoutMs: 20_000 });
   if (j.code !== 0) { removeMonitor(m, "join failed"); throw fail("gchat-meet join", j); }
-  if (!isPush(m) && CFG.meet?.openTerminal !== false) openTerminal(m);
+  // the agent session starts now (headless, no terminal, no trust prompt), so the first task does not wait for it
+  const mm = m; startSession(mm, brief(mm)).then((id) => setSession(mm.name, id)).catch((e) => log("meet session", mm.name, String(e)));
   return { monitor: m, existing: false };
 }
 function meetings() {
@@ -438,7 +487,7 @@ function meetings() {
     const st = readJson(join(MEET_STATE, m.meeting!, "state.json"), {});
     let alive = false; try { if (st.pid) { process.kill(st.pid, 0); alive = true; } } catch {}
     const tail = (() => { try { return readFileSync(join(MEET_STATE, m.meeting!, "transcript.jsonl"), "utf8").trim().split("\n").slice(-4).map((l) => JSON.parse(l)); } catch { return []; } })();
-    return { code: m.meeting, url: m.url, monitor: m.name, agent: agentOf(m), session: m.session ?? null, sessionAlive: !!R(m.name).sessionAlive,
+    return { log: logOf(m.name), working: !!R(m.name).turnActive, code: m.meeting, url: m.url, monitor: m.name, agent: agentOf(m), session: m.session ?? null, sessionAlive: !!R(m.name).sessionAlive,
       status: m.ended ? "ended" : alive ? st.status ?? "running" : st.status === "failed" ? "failed" : "starting", error: st.error ?? st.why ?? null,
       roster: (st.roster ?? []).map((p: any) => p.name), started: st.started ?? (Date.parse(m.created ?? "") || null), ended: m.ended ?? null, recent: tail };
   });
@@ -453,7 +502,7 @@ function state() {
       const r = R(m.name);
       const push = isPush(m);
       const status = m.paused ? "paused"
-        : push ? (r.pushError ? "error" : r.pushing ? "working" : "listening")
+        : push ? (r.pushError ? "error" : r.pushing || r.turnActive ? "working" : "listening")
         : r.waiter ? "listening" : r.lastDelivered && Date.now() - r.lastDelivered < 3600e3 && r.sessionAlive !== false ? "working" : "offline";
       return { ...m, agent: agentOf(m), delivery: push ? "push" : "wait", error: r.pushError ?? null, heldOpen: push && agentOf(m) === "agy" && !!r.sessionAlive, triage: m.triage !== false, triaging: !!r.triaging || !!r.incoming?.length, held: r.queue.filter((e) => e.held).length, instructions: readText(rulesFile(m.name)), status, armedAt: r.armedAt ?? null, lastWait: r.lastWait ?? null, lastDelivered: r.lastDelivered ?? null, queued: r.queue.filter((e) => !e.held).length, rulesPending: !!r.rulesSeen && r.rulesSeen !== rulesHash(m.name), sessionAlive: !!r.sessionAlive, recent: r.recent.slice(0, 5) };
     }),
@@ -488,6 +537,7 @@ async function route(req: Request): Promise<Response> {
       try { const r = await startMeeting(String(b.url ?? ""), { agent: AGENTS.includes(b.agent) ? b.agent : undefined, cwd: b.cwd }); return J({ ok: true, code: r.monitor.meeting, monitor: r.monitor.name, existing: r.existing }); }
       catch (e: any) { return J({ error: String(e?.message ?? e) }, 400); }
     }
+    if (req.method === "POST" && p[0] === "meets" && p[1] && p[2] === "log") { const mm = mons.find((x) => x.meeting === p[1]); if (!mm) return J({ error: "no such meeting" }, 404); openTerminal(mm); return J({ ok: true }); }
     if (req.method === "POST" && p[0] === "meets" && p[1] && p[2] === "leave") { const x = await run(["gchat-meet", "leave", p[1]], { timeoutMs: 15_000 }); return J({ ok: x.code === 0, out: x.out.trim() }); }
     if (req.method === "GET" && p[0] === "spaces") {
       const sp = readJson(join(HOME, ".cache/gchat/spaces.json"), []);
